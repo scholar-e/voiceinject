@@ -14,22 +14,23 @@ public final class HotCommandsTest {
             throw new AssertionError("cycling must include normal chat and wrap");
         for (String valid : List.of("", "/home", "/msg Alex {text}"))
             if (!HotCommands.valid(valid)) throw new AssertionError(valid);
-        for (String invalid : List.of("home", "/", "/home\n/op Alex", "/" + "a".repeat(256)))
+        for (String invalid : List.of("home", "/", "/home\u0007", "/" + "a".repeat(256)))
             if (HotCommands.valid(invalid)) throw new AssertionError("accepted invalid command");
-        // Commands chained with semicolons: one recording, several commands of any kind.
-        equal(HotCommands.forSpeechAll("/msg Alex {text}; /msg Sam {text}", "on my way"),
+        // One command per line: one recording, several commands of any kind.
+        equal(HotCommands.forSpeechAll("/msg Alex {text}\n/msg Sam {text}", "on my way"),
                 List.of("/msg Alex on my way", "/msg Sam on my way"));
-        equal(HotCommands.forSpeechAll("/home; /msg Alex {text};", "back soon"), List.of("/home", "/msg Alex back soon"));
-        equal(HotCommands.forSpeechAll("/home; /msg Alex", "hi"), List.of("/home", "/msg Alex hi"));
-        equal(HotCommands.forSpeechAll("/msg Alex {text}", "a; b"), List.of("/msg Alex a; b"));
+        equal(HotCommands.forSpeechAll("/home\r\n/msg Alex {text}\n", "back soon"), List.of("/home", "/msg Alex back soon"));
+        equal(HotCommands.forSpeechAll("/home\n/msg Alex", "hi"), List.of("/home", "/msg Alex hi"));
+        equal(HotCommands.forSpeechAll("/msg Alex {text}", "a\nb"), List.of("/msg Alex a\nb"));
         equal(HotCommands.forSpeechAll("/msg Alex", "hi"), List.of("/msg Alex hi"));
         equal(HotCommands.forSpeechAll("", "hello"), List.of("hello"));
-        equal(HotCommands.split("/home;/spawn ; ;"), List.of("/home", "/spawn"));
+        equal(HotCommands.split("/home\n /spawn \n\n  \n"), List.of("/home", "/spawn"));
         equal(HotCommands.split("/home"), List.of("/home"));
+        equal(HotCommands.display("/home\n/msg Alex {text}"), "/home | /msg Alex {text}");
         String full = "/" + "a".repeat(255);
-        for (String valid : List.of("/home; /msg Alex {text}", "/home;", "/a;/b;/c;/d;/e", full + ";" + full))
+        for (String valid : List.of("/home\n/msg Alex {text}", "/home\n", "/a\n/b\n/c\n/d\n/e", full + "\n" + full, "/tellraw @s {\"text\":\"a;b\"}"))
             if (!HotCommands.valid(valid)) throw new AssertionError(valid);
-        for (String invalid : List.of("/home; spawn", "/home; /", ";", "/a;/b;/c;/d;/e;/f", full + "a; /home"))
+        for (String invalid : List.of("/home\nspawn", "/home\n/", "\n", "/a\n/b\n/c\n/d\n/e\n/f", full + "a\n/home", "/home\t/op Alex"))
             if (HotCommands.valid(invalid)) throw new AssertionError("accepted invalid chain " + invalid);
         System.out.println("Hot command tests passed");
     }
