@@ -19,7 +19,7 @@
 	"voiceinject.model.lgraph.pros": "+ Best RAM - Accuracy ratio. More accurate than Small and still very light. 214 MB",
 	"voiceinject.model.lgraph.cons": "- Bigger download and a little slower to load",
 	"voiceinject.model.full.pros": "+ Most accurate, handles the widest vocabulary",
-	"voiceinject.model.full.cons": "- Can use several GB of RAM. 2.9 GB on disk)",
+	"voiceinject.model.full.cons": "- Can use several GB of RAM. 2.9 GB on disk",
 	"voiceinject.consent.title": "Download speech model?",
 	"voiceinject.consent.size": "%s model: %s download, %s on disk",
 	"voiceinject.consent.source": "Downloaded once from alphacephei.com into your config folder.",
