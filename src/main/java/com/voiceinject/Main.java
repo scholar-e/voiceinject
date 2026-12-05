@@ -891,6 +891,10 @@ public final class Main implements ClientModInitializer {
 
 	/** Sends recognized text as the local player. */
 	public static final class ChatInjector {
+		private final java.util.ArrayDeque<String> queued = new java.util.ArrayDeque<>();
+		private final java.util.Random random = new java.util.Random();
+		private int wait;
+
 		public boolean send(Minecraft client, String text) {
 			if (client.player == null) {
 				return false;
@@ -913,7 +917,10 @@ public final class Main implements ClientModInitializer {
 			return true;
 		}
 
-		/** Sends every message, or none when any is empty or too long, so a group never gets a partial send. */
+		/**
+		 * Sends the first message now and the rest a random 0.1 to 0.5 seconds apart, or none when any is empty
+		 * or too long. A new batch replaces whatever is still waiting from the last one.
+		 */
 		public boolean sendAll(Minecraft client, List<String> messages) {
 			if (client.player == null || messages.isEmpty()) return false;
 			for (String text : messages) {
@@ -924,9 +931,22 @@ public final class Main implements ClientModInitializer {
 					return false;
 				}
 			}
-			for (String message : messages) send(client, message);
+			queued.clear();
+			if (!send(client, messages.get(0))) return false;
+			queued.addAll(messages.subList(1, messages.size()));
+			wait = HotCommands.spacingTicks(random);
 			return true;
 		}
+
+		/** Sends the next waiting message when its pause is over; call once per client tick. */
+		public void tick(Minecraft client) {
+			if (queued.isEmpty() || --wait > 0) return;
+			if (!send(client, queued.poll())) queued.clear();
+			wait = HotCommands.spacingTicks(random);
+		}
+
+		/** Drops waiting messages, for example after leaving a world. */
+		public void clear() { queued.clear(); }
 	}
 
 	/**
@@ -974,11 +994,13 @@ public final class Main implements ClientModInitializer {
 				announcedSelection = -1;
 				hotCommand = -1;
 				holdWasDown = false;
+				chat.clear();
 				microphone.close();
 				if (client.player != null) microphone.warmUp();
 				drainClicks();
 				return;
 			}
+			chat.tick(client);
 			while (Keybinds.openConfig.consumeClick()) {
 				if (client.gui.screen() == null) {
 					session++;

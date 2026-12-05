@@ -28,10 +28,14 @@ public final class HotCommandsTest {
         equal(HotCommands.split("/home"), List.of("/home"));
         equal(HotCommands.display("/home\n/msg Alex {text}"), "/home | /msg Alex {text}");
         String full = "/" + "a".repeat(255);
-        for (String valid : List.of("/home\n/msg Alex {text}", "/home\n", "/a\n/b\n/c\n/d\n/e", full + "\n" + full, "/tellraw @s {\"text\":\"a;b\"}"))
+        for (String valid : List.of("/home\n/msg Alex {text}", "/home\n", "/a\n/b\n/c\n/d\n/e\n/f\n/g\n/h\n/i\n/j", full + "\n" + full, "/tellraw @s {\"text\":\"a;b\"}"))
             if (!HotCommands.valid(valid)) throw new AssertionError(valid);
-        for (String invalid : List.of("/home\nspawn", "/home\n/", "\n", "/a\n/b\n/c\n/d\n/e\n/f", full + "a\n/home", "/home\t/op Alex"))
+        for (String invalid : List.of("/home\nspawn", "/home\n/", "\n", "/a\n/b\n/c\n/d\n/e\n/f\n/g\n/h\n/i\n/j\n/k", full + "a\n/home", "/home\t/op Alex"))
             if (HotCommands.valid(invalid)) throw new AssertionError("accepted invalid chain " + invalid);
+        java.util.Random random = new java.util.Random(1);
+        java.util.Set<Integer> seen = new java.util.TreeSet<>();
+        for (int i = 0; i < 1000; i++) seen.add(HotCommands.spacingTicks(random));
+        equal(List.copyOf(seen), List.of(2, 3, 4, 5, 6, 7, 8, 9, 10));
         System.out.println("Hot command tests passed");
     }
     private static void equal(Object actual, Object expected) {
