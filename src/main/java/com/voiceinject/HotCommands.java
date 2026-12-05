@@ -2,13 +2,19 @@ package com.voiceinject;
 
 import java.util.Arrays;
 import java.util.List;
+import java.util.random.RandomGenerator;
 import java.util.stream.IntStream;
 
 /** Validation and expansion shared by settings and the send path. */
 final class HotCommands {
     static final int LIMIT = 5;
-    /** Most commands one hot command may hold, one per line; keeps a burst under vanilla's spam kick. */
-    static final int MAX_CHAINED = 5;
+    /**
+     * Most commands one hot command may hold, one per line. Vanilla adds 20 to a spam counter per message, takes
+     * 1 away per tick and kicks above 200; ten commands at the shortest spacing peak at 20 + 9 * 18 = 182.
+     */
+    static final int MAX_CHAINED = 10;
+    /** Pause before each command after the first, in ticks: a random 0.1 to 0.5 seconds. */
+    static final int MIN_SPACING_TICKS = 2, MAX_SPACING_TICKS = 10;
     /** Longest one command can be, matching the server's limit. */
     static final int COMMAND_LENGTH = 256;
     /** Longest a whole hot command can be, room for {@link #MAX_CHAINED} full commands and separators. */
@@ -49,6 +55,10 @@ final class HotCommands {
         int last = commands.size() - 1;
         return IntStream.range(0, commands.size())
                 .mapToObj(i -> i == last ? forSpeech(commands.get(i), speech) : commands.get(i)).toList();
+    }
+
+    static int spacingTicks(RandomGenerator random) {
+        return random.nextInt(MIN_SPACING_TICKS, MAX_SPACING_TICKS + 1);
     }
 
     static int next(int selected, List<String> commands) {
