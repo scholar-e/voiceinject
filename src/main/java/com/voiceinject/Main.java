@@ -294,14 +294,14 @@ public final class Main implements ClientModInitializer {
 		}
 		@Override protected void init() {
 			int fieldWidth = Math.min(360, width - 32);
-			int top = Math.max(40, height / 2 - 62);
+			int top = Math.max(52, height / 2 - 62);
 			for (int i = 0; i < HotCommands.LIMIT; i++) {
 				final int slot = i;
 				EditBox field = new EditBox(font, (width - fieldWidth) / 2, top + i * 24, fieldWidth, 20,
 						Component.translatable("voiceinject.hot.slot", i + 1));
-				field.setMaxLength(256);
+				field.setMaxLength(HotCommands.MAX_LENGTH);
 				field.setValue(drafts.get(i));
-				field.setHint(Component.literal("/msg PlayerName {text}"));
+				field.setHint(Component.literal("/msg PlayerName {text}; /msg Other {text}"));
 				field.setResponder(value -> drafts.set(slot, value));
 				addRenderableWidget(field);
 			}
@@ -322,8 +322,9 @@ public final class Main implements ClientModInitializer {
 		@Override public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
 			super.extractRenderState(graphics, mouseX, mouseY, partialTick);
 			graphics.centeredText(font, title, width / 2, 8, 0xFFFFFFFF);
-			graphics.centeredText(font, Component.translatable("voiceinject.hot.help"), width / 2, 24, 0xFFCCCCCC);
-			graphics.centeredText(font, error, width / 2, Math.max(40, height / 2 - 62) + 148, 0xFFFF5555);
+			graphics.centeredText(font, Component.translatable("voiceinject.hot.help"), width / 2, 22, 0xFFCCCCCC);
+			graphics.centeredText(font, Component.translatable("voiceinject.hot.chain"), width / 2, 34, 0xFFCCCCCC);
+			graphics.centeredText(font, error, width / 2, Math.max(52, height / 2 - 62) + 148, 0xFFFF5555);
 		}
 		@Override public void onClose() { minecraft.gui.setScreen(parent); }
 		@Override public boolean isPauseScreen() { return false; }
@@ -960,7 +961,7 @@ public final class Main implements ClientModInitializer {
 					if (selectedCommand().contains("{text}")) {
 						client.gui.hud.setOverlayMessage(Component.translatable("voiceinject.hot.record"), false);
 					} else {
-						if (chat.sendAll(client, HotCommands.expand(selectedCommand()))) client.gui.hud.setOverlayMessage(Component.translatable("voiceinject.hot.sent"), false);
+						if (chat.sendAll(client, HotCommands.split(selectedCommand()))) client.gui.hud.setOverlayMessage(Component.translatable("voiceinject.hot.sent"), false);
 					}
 					while (Keybinds.sendHotCommand.consumeClick()) {}
 					break;
