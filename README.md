@@ -20,6 +20,6 @@ Open **O → Hot commands** to save up to five commands. Leave a slot blank to r
 
 - **C** cycles through saved commands and **Normal chat**, without sending anything. Selection resets on disconnect or opening settings.
 - For voice messages, save `/msg Alex {text}`. Record as usual and the recognized words replace `{text}`. A command without `{text}`, such as `/msg Alex`, acts as a prefix when recording speech. Tap previews show the full command before confirmation.
-- For group messages, list up to five players separated by commas, such as `/msg Alex,Sam,Jo {text}`. One recording sends a separate `/msg` to each player; `/tell` and `/w` work the same way. Repeated names are sent once, and nothing is sent if any of the messages would exceed 256 characters.
+- End each command with a semicolon to chain up to five commands of any kind in one hot command, such as `/msg Alex {text}; /msg Sam {text}` or `/home; /msg Alex {text}`. One recording fills `{text}` in every command that has it; if none has it, the speech is appended to the last command. H sends every command in order. Nothing is sent if any one command would exceed 256 characters.
 - **H** sends the selected command exactly as saved, for shortcuts such as `/home`. Commands containing `{text}` require a voice recording instead. H is ignored during recording, transcription, or prediction review.
 - Choose **Normal chat** with C to stop prefixing voice messages. Keybinds are configurable in Controls. Messages over 256 characters are rejected.

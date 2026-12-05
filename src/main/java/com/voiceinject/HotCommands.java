@@ -1,27 +1,30 @@
 package com.voiceinject;
 
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
+import java.util.Arrays;
 import java.util.List;
-import java.util.Locale;
-import java.util.Map;
-import java.util.Set;
+import java.util.stream.IntStream;
 
 /** Validation and expansion shared by settings and the send path. */
 final class HotCommands {
     static final int LIMIT = 5;
-    /** Most players one group message may reach; keeps a burst of commands under vanilla's spam kick. */
-    static final int MAX_RECIPIENTS = 5;
-    /** Direct-message commands whose first argument may list several players, as in {@code /msg Alex,Sam {text}}. */
-    private static final Set<String> DIRECT_MESSAGE = Set.of("msg", "tell", "w");
+    /** Most commands one hot command may chain with semicolons; keeps a burst under vanilla's spam kick. */
+    static final int MAX_CHAINED = 5;
+    /** Longest one command can be, matching the server's limit. */
+    static final int COMMAND_LENGTH = 256;
+    /** Longest a whole hot command can be, room for {@link #MAX_CHAINED} full commands and separators. */
+    static final int MAX_LENGTH = MAX_CHAINED * (COMMAND_LENGTH + 2);
 
     static boolean valid(String value) {
         if (value.isEmpty()) return true;
-        if (!value.startsWith("/") || value.length() <= 1 || value.length() > 256
-                || value.chars().anyMatch(c -> Character.isISOControl(c) || c == 0xA7)) return false;
-        List<String> recipients = recipients(value);
-        return recipients == null || (!recipients.isEmpty() && recipients.size() <= MAX_RECIPIENTS
-                && recipients.stream().noneMatch(String::isEmpty));
+        if (value.length() > MAX_LENGTH || value.chars().anyMatch(c -> Character.isISOControl(c) || c == 0xA7)) return false;
+        List<String> commands = split(value);
+        return !commands.isEmpty() && commands.size() <= MAX_CHAINED && commands.stream().allMatch(
+                command -> command.startsWith("/") && command.length() > 1 && command.length() <= COMMAND_LENGTH);
+    }
+
+    /** The commands a hot command chains with semicolons, trimmed, with blank parts dropped. */
+    static List<String> split(String value) {
+        return Arrays.stream(value.split(";")).map(String::trim).filter(part -> !part.isEmpty()).toList();
     }
 
     static String forSpeech(String command, String speech) {
@@ -29,34 +32,20 @@ final class HotCommands {
         return command.contains("{text}") ? command.replace("{text}", speech) : command + " " + speech;
     }
 
-    /** One command per recipient for group messages; any other command is returned unchanged. */
-    static List<String> expand(String command) {
-        List<String> recipients = recipients(command);
-        if (recipients == null) return List.of(command);
-        Map<String, String> unique = new LinkedHashMap<>();
-        for (String recipient : recipients) unique.putIfAbsent(recipient.toLowerCase(Locale.ROOT), recipient);
-        String[] parts = command.split(" ", 3);
-        String rest = parts.length > 2 ? " " + parts[2] : "";
-        List<String> commands = new ArrayList<>();
-        for (String recipient : unique.values()) commands.add(parts[0] + " " + recipient + rest);
-        return List.copyOf(commands);
-    }
-
-    /** Every message a recording sends: the speech inserted into each expanded command. */
-    static List<String> forSpeechAll(String command, String speech) {
-        return expand(command).stream().map(each -> forSpeech(each, speech)).toList();
+    /**
+     * Every message one recording sends. {text} is filled in each command that has it; when none has it,
+     * the speech is appended to the last command, as a single command without {text} works.
+     */
+    static List<String> forSpeechAll(String value, String speech) {
+        List<String> commands = split(value);
+        if (commands.isEmpty()) return List.of(speech);
+        if (value.contains("{text}")) return commands.stream().map(command -> command.replace("{text}", speech)).toList();
+        int last = commands.size() - 1;
+        return IntStream.range(0, commands.size())
+                .mapToObj(i -> i == last ? forSpeech(commands.get(i), speech) : commands.get(i)).toList();
     }
 
     static int next(int selected, List<String> commands) {
         return selected + 1 >= commands.size() ? -1 : selected + 1;
-    }
-
-    /** The comma-separated recipient list of a group message, or null when the command is not one. */
-    private static List<String> recipients(String command) {
-        if (!command.startsWith("/")) return null;
-        String[] parts = command.split(" ", 3);
-        if (parts.length < 2 || !DIRECT_MESSAGE.contains(parts[0].substring(1).toLowerCase(Locale.ROOT))
-                || !parts[1].contains(",")) return null;
-        return List.of(parts[1].split(",", -1));
     }
 }
