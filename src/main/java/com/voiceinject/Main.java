@@ -865,6 +865,21 @@ public final class Main implements ClientModInitializer {
 			}
 			return true;
 		}
+
+		/** Sends every message, or none when any is empty or too long, so a group never gets a partial send. */
+		public boolean sendAll(Minecraft client, List<String> messages) {
+			if (client.player == null || messages.isEmpty()) return false;
+			for (String text : messages) {
+				String message = text == null ? "" : text.trim();
+				if (message.isEmpty()) return false;
+				if (message.length() > 256) {
+					client.gui.hud.setOverlayMessage(Component.translatable("voiceinject.hot.too_long"), false);
+					return false;
+				}
+			}
+			for (String message : messages) send(client, message);
+			return true;
+		}
 	}
 
 	/**
@@ -945,7 +960,7 @@ public final class Main implements ClientModInitializer {
 					if (selectedCommand().contains("{text}")) {
 						client.gui.hud.setOverlayMessage(Component.translatable("voiceinject.hot.record"), false);
 					} else {
-						if (chat.send(client, selectedCommand())) client.gui.hud.setOverlayMessage(Component.translatable("voiceinject.hot.sent"), false);
+						if (chat.sendAll(client, HotCommands.expand(selectedCommand()))) client.gui.hud.setOverlayMessage(Component.translatable("voiceinject.hot.sent"), false);
 					}
 					while (Keybinds.sendHotCommand.consumeClick()) {}
 					break;
@@ -1008,7 +1023,7 @@ public final class Main implements ClientModInitializer {
 					continue;
 				}
 				if (!pending.isEmpty()) {
-					if (selected < pending.size() && !chat.send(client, HotCommands.forSpeech(selectedCommand(), pending.get(selected)))) {
+					if (selected < pending.size() && !chat.sendAll(client, HotCommands.forSpeechAll(selectedCommand(), pending.get(selected)))) {
 						drainClicks();
 						return;
 					}
@@ -1028,7 +1043,8 @@ public final class Main implements ClientModInitializer {
 		}
 
 		private void showPreview(Minecraft client) {
-			if (selected < pending.size() && HotCommands.forSpeech(selectedCommand(), pending.get(selected)).length() > 256) {
+			if (selected < pending.size() && HotCommands.forSpeechAll(selectedCommand(), pending.get(selected)).stream()
+					.anyMatch(message -> message.trim().length() > 256)) {
 				client.gui.hud.setOverlayMessage(Component.translatable("voiceinject.hot.preview_too_long"), false);
 				return;
 			}
@@ -1082,7 +1098,7 @@ public final class Main implements ClientModInitializer {
 					announcedSelection = -1;
 					showPreview(client);
 				} else {
-					chat.send(client, HotCommands.forSpeech(command, text.get(0)));
+					chat.sendAll(client, HotCommands.forSpeechAll(command, text.get(0)));
 					client.gui.hud.setOverlayMessage(Component.empty(), false);
 				}
 			}));
