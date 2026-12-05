@@ -16,10 +16,10 @@ Build with Java 25: `bash gradlew build`.
 
 ## Hot commands
 
-Open **O → Hot commands** to save up to five commands. Leave a slot blank to remove it; **Save** applies changes, while **Cancel** or Escape discards edits.
+Open **O → Hot commands** to save up to five hot commands. Click a slot to edit it in a multi-line box and press **Done**; leave a slot blank to remove it. On the list, **Save** applies changes, while **Cancel** or Escape discards edits.
 
 - **C** cycles through saved commands and **Normal chat**, without sending anything. Selection resets on disconnect or opening settings.
 - For voice messages, save `/msg Alex {text}`. Record as usual and the recognized words replace `{text}`. A command without `{text}`, such as `/msg Alex`, acts as a prefix when recording speech. Tap previews show the full command before confirmation.
-- End each command with a semicolon to chain up to five commands of any kind in one hot command, such as `/msg Alex {text}; /msg Sam {text}` or `/home; /msg Alex {text}`. One recording fills `{text}` in every command that has it; if none has it, the speech is appended to the last command. H sends every command in order. Nothing is sent if any one command would exceed 256 characters.
+- Put each command on its own line to run up to five commands of any kind from one hot command, for example `/msg Alex {text}` and `/msg Sam {text}` on two lines, or `/home` then `/msg Alex {text}`. One recording fills `{text}` in every line that has it; if none has it, the speech is appended to the last line. H sends every line in order. Nothing is sent if any one command would exceed 256 characters.
 - **H** sends the selected command exactly as saved, for shortcuts such as `/home`. Commands containing `{text}` require a voice recording instead. H is ignored during recording, transcription, or prediction review.
 - Choose **Normal chat** with C to stop prefixing voice messages. Keybinds are configurable in Controls. Messages over 256 characters are rejected.

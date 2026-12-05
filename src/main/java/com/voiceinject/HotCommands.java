@@ -7,7 +7,7 @@ import java.util.stream.IntStream;
 /** Validation and expansion shared by settings and the send path. */
 final class HotCommands {
     static final int LIMIT = 5;
-    /** Most commands one hot command may chain with semicolons; keeps a burst under vanilla's spam kick. */
+    /** Most commands one hot command may hold, one per line; keeps a burst under vanilla's spam kick. */
     static final int MAX_CHAINED = 5;
     /** Longest one command can be, matching the server's limit. */
     static final int COMMAND_LENGTH = 256;
@@ -16,15 +16,21 @@ final class HotCommands {
 
     static boolean valid(String value) {
         if (value.isEmpty()) return true;
-        if (value.length() > MAX_LENGTH || value.chars().anyMatch(c -> Character.isISOControl(c) || c == 0xA7)) return false;
+        if (value.length() > MAX_LENGTH || value.chars().anyMatch(c -> c != '\n' && c != '\r' && (Character.isISOControl(c) || c == 0xA7)))
+            return false;
         List<String> commands = split(value);
         return !commands.isEmpty() && commands.size() <= MAX_CHAINED && commands.stream().allMatch(
                 command -> command.startsWith("/") && command.length() > 1 && command.length() <= COMMAND_LENGTH);
     }
 
-    /** The commands a hot command chains with semicolons, trimmed, with blank parts dropped. */
+    /** The commands of a hot command, one per line, trimmed, with blank lines dropped. */
     static List<String> split(String value) {
-        return Arrays.stream(value.split(";")).map(String::trim).filter(part -> !part.isEmpty()).toList();
+        return Arrays.stream(value.split("\\R")).map(String::trim).filter(part -> !part.isEmpty()).toList();
+    }
+
+    /** A hot command on one line, for chat and the action bar. */
+    static String display(String value) {
+        return String.join(" | ", split(value));
     }
 
     static String forSpeech(String command, String speech) {
