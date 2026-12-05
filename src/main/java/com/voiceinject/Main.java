@@ -204,8 +204,8 @@ public final class Main implements ClientModInitializer {
 				button.setMessage(modeLabel());
 			}).bounds(width / 2 - 100, height / 2 - 56, 200, 20).build());
 			addRenderableWidget(Button.builder(modelLabel(), button -> {
+				// No download here: the consent screen asks when settings close or recording starts.
 				settings.speechModel = settings.speechModel.next();
-				controller.speechToText.prepare(settings.speechModel);
 				saveFailed = !settings.save();
 				button.setMessage(modelLabel());
 			}).bounds(width / 2 - 100, height / 2 - 32, 200, 20).build());
@@ -230,8 +230,55 @@ public final class Main implements ClientModInitializer {
 			graphics.centeredText(font, Component.translatable("voiceinject.settings.help"), width / 2, height / 2 + 42, 0xFFCCCCCC);
 			if (saveFailed) graphics.centeredText(font, Component.translatable("voiceinject.settings.save_failed"), width / 2, height / 2 + 82, 0xFFFF5555);
 		}
-		@Override public void onClose() { minecraft.gui.setScreen(parent); }
+		@Override public void onClose() {
+			if (!controller.offerDownload(minecraft, parent)) minecraft.gui.setScreen(parent);
+		}
 		@Override public boolean isPauseScreen() { return false; }
+	}
+
+	/** Asks before a speech model is downloaded for the first time. */
+	public static final class ModelConsentScreen extends Screen {
+		private final Screen parent;
+		private final SpeechModel model;
+		private final SpeechToText speechToText;
+		ModelConsentScreen(Screen parent, SpeechModel model, SpeechToText speechToText) {
+			super(Component.translatable("voiceinject.consent.title"));
+			this.parent = parent;
+			this.model = model;
+			this.speechToText = speechToText;
+		}
+		@Override protected void init() {
+			addRenderableWidget(Button.builder(Component.translatable("voiceinject.consent.okay"), button -> answer(true))
+					.bounds(width / 2 - 104, height / 2 + 30, 100, 20).build());
+			addRenderableWidget(Button.builder(Component.translatable("voiceinject.consent.no"), button -> answer(false))
+					.bounds(width / 2 + 4, height / 2 + 30, 100, 20).build());
+		}
+		private void answer(boolean consent) {
+			if (consent) speechToText.prepare(model);
+			minecraft.gui.setScreen(parent);
+			if (minecraft.player != null) {
+				VoiceController.showStatus(minecraft, consent
+						? Component.translatable("voiceinject.model_downloading", modelName(model), model.downloadSize())
+						: Component.translatable("voiceinject.consent.declined"));
+			}
+		}
+		@Override public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
+			super.extractRenderState(graphics, mouseX, mouseY, partialTick);
+			String key = "voiceinject.model." + model.name().toLowerCase(java.util.Locale.ROOT);
+			graphics.centeredText(font, title, width / 2, height / 2 - 66, 0xFFFFFFFF);
+			graphics.centeredText(font, Component.translatable("voiceinject.consent.size", modelName(model), model.downloadSize()),
+					width / 2, height / 2 - 44, 0xFFFFFFFF);
+			graphics.centeredText(font, Component.translatable(key + ".pros"), width / 2, height / 2 - 26, 0xFF80FF80);
+			graphics.centeredText(font, Component.translatable(key + ".cons"), width / 2, height / 2 - 14, 0xFFFF9090);
+			graphics.centeredText(font, Component.translatable("voiceinject.consent.source"), width / 2, height / 2 + 6, 0xFFCCCCCC);
+		}
+		/** Escape counts as No. */
+		@Override public void onClose() { answer(false); }
+		@Override public boolean isPauseScreen() { return false; }
+	}
+
+	static Component modelName(SpeechModel model) {
+		return Component.translatable("voiceinject.model." + model.name().toLowerCase(java.util.Locale.ROOT));
 	}
 
 	public static final class HotCommandScreen extends Screen {
@@ -551,18 +598,26 @@ public final class Main implements ClientModInitializer {
 		private volatile SpeechModel loadedModel;
 
 		public SpeechToText(Config config) {
+			// Nothing is downloaded until the player agrees on ModelConsentScreen.
 			this.config = config;
-			prepare(config.speechModel);
 		}
 
 		static final class ModelUnavailableException extends Exception {
 			final SpeechModel speechModel;
-			ModelUnavailableException(SpeechModel speechModel) {
-				super("Recognition model is still downloading: " + speechModel);
+			final boolean downloading;
+			ModelUnavailableException(SpeechModel speechModel, boolean downloading) {
+				super((downloading ? "Recognition model is still downloading: " : "Recognition model is not downloaded: ") + speechModel);
 				this.speechModel = speechModel;
+				this.downloading = downloading;
 			}
 		}
 
+		/** True when the model is neither on disk nor downloading, so the player must be asked first. */
+		boolean needsConsent(SpeechModel selected) {
+			return !modelReady(selected) && !downloading.contains(selected);
+		}
+
+		/** Downloads the model in the background. Call only after the player has agreed. */
 		void prepare(SpeechModel selected) {
 			if (modelReady(selected) || !downloading.add(selected)) {
 				return;
@@ -586,8 +641,7 @@ public final class Main implements ClientModInitializer {
 		public CompletableFuture<List<String>> transcribe(byte[] pcm, float sampleRate) {
 			SpeechModel selected = config.speechModel;
 			if (!modelReady(selected)) {
-				prepare(selected);
-				return CompletableFuture.failedFuture(new ModelUnavailableException(selected));
+				return CompletableFuture.failedFuture(new ModelUnavailableException(selected, downloading.contains(selected)));
 			}
 			return CompletableFuture.supplyAsync(() -> transcribeBlocking(pcm, sampleRate), executor);
 		}
@@ -623,8 +677,7 @@ public final class Main implements ClientModInitializer {
 				return model;
 			}
 			if (!modelReady(selected)) {
-				prepare(selected);
-				throw new ModelUnavailableException(selected);
+				throw new ModelUnavailableException(selected, downloading.contains(selected));
 			}
 			LibVosk.setLogLevel(LogLevel.WARNINGS);
 			Path modelDir = FabricLoader.getInstance().getConfigDir().resolve("voiceinject").resolve(selected.directory());
@@ -918,7 +971,18 @@ public final class Main implements ClientModInitializer {
 			return hotCommand >= 0 && hotCommand < config.hotCommands.size() ? config.hotCommands.get(hotCommand) : "";
 		}
 
+		/** Opens the download consent screen if the selected model is missing; returns whether it did. */
+		boolean offerDownload(Minecraft client, Screen parent) {
+			if (!speechToText.needsConsent(config.speechModel)) return false;
+			client.gui.setScreen(new ModelConsentScreen(parent, config.speechModel, speechToText));
+			return true;
+		}
+
 		private void startRecording(Minecraft client) {
+			if (offerDownload(client, null)) {
+				drainClicks();
+				return;
+			}
 			if (microphone.start()) {
 				// A new recording supersedes any transcription still loading or running.
 				transcription++;
@@ -999,9 +1063,12 @@ public final class Main implements ClientModInitializer {
 					Throwable cause = error instanceof java.util.concurrent.CompletionException && error.getCause() != null
 							? error.getCause() : error;
 					if (cause instanceof SpeechToText.ModelUnavailableException unavailable) {
-						showStatus(client, Component.translatable("voiceinject.model_downloading",
-								Component.translatable("voiceinject.model." + unavailable.speechModel.name().toLowerCase(java.util.Locale.ROOT)),
-								unavailable.speechModel.downloadSize()));
+						if (unavailable.downloading) {
+							showStatus(client, Component.translatable("voiceinject.model_downloading",
+									modelName(unavailable.speechModel), unavailable.speechModel.downloadSize()));
+						} else if (client.gui.screen() == null) {
+							offerDownload(client, null);
+						}
 						return;
 					}
 					LOGGER.error("Speech-to-text failed", error);
@@ -1022,7 +1089,7 @@ public final class Main implements ClientModInitializer {
 			}));
 		}
 
-		private static void showStatus(Minecraft client, Component message) {
+		static void showStatus(Minecraft client, Component message) {
 			client.gui.hud.setOverlayMessage(message, false);
 			if (client.player != null) client.player.sendSystemMessage(message);
 		}
