@@ -266,7 +266,7 @@ public final class Main implements ClientModInitializer {
 			super.extractRenderState(graphics, mouseX, mouseY, partialTick);
 			String key = "voiceinject.model." + model.name().toLowerCase(java.util.Locale.ROOT);
 			graphics.centeredText(font, title, width / 2, height / 2 - 66, 0xFFFFFFFF);
-			graphics.centeredText(font, Component.translatable("voiceinject.consent.size", modelName(model), model.downloadSize()),
+			graphics.centeredText(font, Component.translatable("voiceinject.consent.size", modelName(model), model.downloadSize(), model.installedSize()),
 					width / 2, height / 2 - 44, 0xFFFFFFFF);
 			graphics.centeredText(font, Component.translatable(key + ".pros"), width / 2, height / 2 - 26, 0xFF80FF80);
 			graphics.centeredText(font, Component.translatable(key + ".cons"), width / 2, height / 2 - 14, 0xFFFF9090);
