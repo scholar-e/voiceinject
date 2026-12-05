@@ -693,8 +693,7 @@ public final class Main implements ClientModInitializer {
 					LOGGER.warn("Could not close previous Vosk model", e);
 				}
 			}
-			LOGGER.info("Loading {} Vosk model from {}", selected, modelDir);
-			model = new Model(modelDir.toString());
+			model = replacement;
 			loadedModel = selected;
 			LOGGER.info("Vosk model loaded: {}", selected);
 			return model;
