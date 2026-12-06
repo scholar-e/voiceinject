@@ -35,7 +35,7 @@ public final class HotCommandsTest {
         java.util.Random random = new java.util.Random(1);
         java.util.Set<Integer> seen = new java.util.TreeSet<>();
         for (int i = 0; i < 1000; i++) seen.add(HotCommands.spacingTicks(random));
-        equal(List.copyOf(seen), List.of(2, 3, 4, 5, 6, 7, 8, 9, 10));
+        equal(List.copyOf(seen), List.of(10, 11, 12));
         System.out.println("Hot command tests passed");
     }
     private static void equal(Object actual, Object expected) {

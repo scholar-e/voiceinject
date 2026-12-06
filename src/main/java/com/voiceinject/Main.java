@@ -918,7 +918,7 @@ public final class Main implements ClientModInitializer {
 		}
 
 		/**
-		 * Sends the first message now and the rest a random 0.1 to 0.5 seconds apart, or none when any is empty
+		 * Sends the first message now and the rest a random 0.5 to 0.6 seconds apart, or none when any is empty
 		 * or too long. A new batch replaces whatever is still waiting from the last one.
 		 */
 		public boolean sendAll(Minecraft client, List<String> messages) {
