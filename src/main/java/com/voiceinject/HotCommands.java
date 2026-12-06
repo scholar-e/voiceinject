@@ -9,12 +9,13 @@ import java.util.stream.IntStream;
 final class HotCommands {
     static final int LIMIT = 5;
     /**
-     * Most commands one hot command may hold, one per line. Vanilla adds 20 to a spam counter per message, takes
-     * 1 away per tick and kicks above 200; ten commands at the shortest spacing peak at 20 + 9 * 18 = 182.
+     * Most commands one hot command may hold, one per line. Vanilla adds 20 to a spam counter per message or
+     * command, takes 1 away per tick and kicks above 200 by default; ten commands at the shortest spacing peak at
+     * 20 + 9 * (20 - 10) = 110, leaving room for chat sent just before.
      */
     static final int MAX_CHAINED = 10;
-    /** Pause before each command after the first, in ticks: a random 0.1 to 0.5 seconds. */
-    static final int MIN_SPACING_TICKS = 2, MAX_SPACING_TICKS = 10;
+    /** Pause before each command after the first, in ticks: a random 0.5 to 0.6 seconds. */
+    static final int MIN_SPACING_TICKS = 10, MAX_SPACING_TICKS = 12;
     /** Longest one command can be, matching the server's limit. */
     static final int COMMAND_LENGTH = 256;
     /** Longest a whole hot command can be, room for {@link #MAX_CHAINED} full commands and separators. */
