@@ -61,11 +61,12 @@ import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.options.controls.KeyBindsScreen;
 import net.minecraft.client.gui.components.Button;
-import net.minecraft.client.gui.components.EditBox;
+import net.minecraft.client.gui.components.MultiLineEditBox;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
+import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 
@@ -294,16 +295,15 @@ public final class Main implements ClientModInitializer {
 		}
 		@Override protected void init() {
 			int fieldWidth = Math.min(360, width - 32);
-			int top = Math.max(40, height / 2 - 62);
+			int top = Math.max(52, height / 2 - 62);
 			for (int i = 0; i < HotCommands.LIMIT; i++) {
 				final int slot = i;
-				EditBox field = new EditBox(font, (width - fieldWidth) / 2, top + i * 24, fieldWidth, 20,
-						Component.translatable("voiceinject.hot.slot", i + 1));
-				field.setMaxLength(256);
-				field.setValue(drafts.get(i));
-				field.setHint(Component.literal("/msg PlayerName {text}"));
-				field.setResponder(value -> drafts.set(slot, value));
-				addRenderableWidget(field);
+				String draft = drafts.get(i);
+				Component label = draft.isBlank()
+						? Component.translatable("voiceinject.hot.empty", i + 1)
+						: Component.literal(font.plainSubstrByWidth(HotCommands.display(draft), fieldWidth - 16));
+				addRenderableWidget(Button.builder(label, button -> minecraft.gui.setScreen(new HotCommandEditScreen(slot)))
+						.bounds((width - fieldWidth) / 2, top + i * 24, fieldWidth, 20).build());
 			}
 			addRenderableWidget(Button.builder(Component.translatable("voiceinject.hot.save"), button -> {
 				List<String> values = drafts.stream().map(String::trim).filter(value -> !value.isEmpty()).toList();
@@ -322,11 +322,58 @@ public final class Main implements ClientModInitializer {
 		@Override public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
 			super.extractRenderState(graphics, mouseX, mouseY, partialTick);
 			graphics.centeredText(font, title, width / 2, 8, 0xFFFFFFFF);
-			graphics.centeredText(font, Component.translatable("voiceinject.hot.help"), width / 2, 24, 0xFFCCCCCC);
-			graphics.centeredText(font, error, width / 2, Math.max(40, height / 2 - 62) + 148, 0xFFFF5555);
+			graphics.centeredText(font, Component.translatable("voiceinject.hot.help"), width / 2, 22, 0xFFCCCCCC);
+			graphics.centeredText(font, Component.translatable("voiceinject.hot.lines"), width / 2, 34, 0xFFCCCCCC);
+			graphics.centeredText(font, error, width / 2, Math.max(52, height / 2 - 62) + 148, 0xFFFF5555);
 		}
 		@Override public void onClose() { minecraft.gui.setScreen(parent); }
 		@Override public boolean isPauseScreen() { return false; }
+
+		/** Edits one slot in a multi-line box: each line is one command. Done keeps the edit; Cancel or Escape drops it. */
+		final class HotCommandEditScreen extends Screen {
+			private final int slot;
+			private String draft;
+			private Component error = Component.empty();
+			HotCommandEditScreen(int slot) {
+				super(Component.translatable("voiceinject.hot.slot", slot + 1));
+				this.slot = slot;
+				this.draft = drafts.get(slot);
+			}
+			@Override protected void init() {
+				int fieldWidth = Math.min(360, width - 32);
+				int boxHeight = Math.min(100, Math.max(40, height - 130));
+				int top = 52;
+				MultiLineEditBox box = MultiLineEditBox.builder()
+						.setX((width - fieldWidth) / 2)
+						.setY(top)
+						.setPlaceholder(Component.literal("/home\n/msg PlayerName {text}"))
+						.build(font, fieldWidth, boxHeight, title);
+				box.setCharacterLimit(HotCommands.MAX_LENGTH);
+				box.setValue(draft);
+				box.setValueListener(value -> draft = value);
+				addRenderableWidget(box);
+				setInitialFocus(box);
+				addRenderableWidget(Button.builder(CommonComponents.GUI_DONE, button -> {
+					if (!HotCommands.valid(draft.trim())) {
+						error = Component.translatable("voiceinject.hot.invalid");
+						return;
+					}
+					drafts.set(slot, draft.trim());
+					onClose();
+				}).bounds(width / 2 - 104, top + boxHeight + 8, 100, 20).build());
+				addRenderableWidget(Button.builder(Component.translatable("gui.cancel"), button -> onClose())
+						.bounds(width / 2 + 4, top + boxHeight + 8, 100, 20).build());
+			}
+			@Override public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
+				super.extractRenderState(graphics, mouseX, mouseY, partialTick);
+				graphics.centeredText(font, title, width / 2, 8, 0xFFFFFFFF);
+				graphics.centeredText(font, Component.translatable("voiceinject.hot.help"), width / 2, 22, 0xFFCCCCCC);
+				graphics.centeredText(font, Component.translatable("voiceinject.hot.lines"), width / 2, 34, 0xFFCCCCCC);
+				graphics.centeredText(font, error, width / 2, 52 + Math.min(100, Math.max(40, height - 130)) + 34, 0xFFFF5555);
+			}
+			@Override public void onClose() { minecraft.gui.setScreen(HotCommandScreen.this); }
+			@Override public boolean isPauseScreen() { return false; }
+		}
 	}
 
 	public static final class Keybinds {
@@ -844,6 +891,10 @@ public final class Main implements ClientModInitializer {
 
 	/** Sends recognized text as the local player. */
 	public static final class ChatInjector {
+		private final java.util.ArrayDeque<String> queued = new java.util.ArrayDeque<>();
+		private final java.util.Random random = new java.util.Random();
+		private int wait;
+
 		public boolean send(Minecraft client, String text) {
 			if (client.player == null) {
 				return false;
@@ -865,6 +916,37 @@ public final class Main implements ClientModInitializer {
 			}
 			return true;
 		}
+
+		/**
+		 * Sends the first message now and the rest a random 0.5 to 0.6 seconds apart, or none when any is empty
+		 * or too long. A new batch replaces whatever is still waiting from the last one.
+		 */
+		public boolean sendAll(Minecraft client, List<String> messages) {
+			if (client.player == null || messages.isEmpty()) return false;
+			for (String text : messages) {
+				String message = text == null ? "" : text.trim();
+				if (message.isEmpty()) return false;
+				if (message.length() > 256) {
+					client.gui.hud.setOverlayMessage(Component.translatable("voiceinject.hot.too_long"), false);
+					return false;
+				}
+			}
+			queued.clear();
+			if (!send(client, messages.get(0))) return false;
+			queued.addAll(messages.subList(1, messages.size()));
+			wait = HotCommands.spacingTicks(random);
+			return true;
+		}
+
+		/** Sends the next waiting message when its pause is over; call once per client tick. */
+		public void tick(Minecraft client) {
+			if (queued.isEmpty() || --wait > 0) return;
+			if (!send(client, queued.poll())) queued.clear();
+			wait = HotCommands.spacingTicks(random);
+		}
+
+		/** Drops waiting messages, for example after leaving a world. */
+		public void clear() { queued.clear(); }
 	}
 
 	/**
@@ -912,11 +994,13 @@ public final class Main implements ClientModInitializer {
 				announcedSelection = -1;
 				hotCommand = -1;
 				holdWasDown = false;
+				chat.clear();
 				microphone.close();
 				if (client.player != null) microphone.warmUp();
 				drainClicks();
 				return;
 			}
+			chat.tick(client);
 			while (Keybinds.openConfig.consumeClick()) {
 				if (client.gui.screen() == null) {
 					session++;
@@ -937,7 +1021,7 @@ public final class Main implements ClientModInitializer {
 				if (client.gui.screen() == null) {
 					hotCommand = HotCommands.next(hotCommand, config.hotCommands);
 					client.gui.hud.setOverlayMessage(Component.translatable("voiceinject.hot.selected",
-							hotCommand < 0 ? Component.translatable("voiceinject.hot.normal") : Component.literal(selectedCommand())), false);
+							hotCommand < 0 ? Component.translatable("voiceinject.hot.normal") : Component.literal(HotCommands.display(selectedCommand()))), false);
 				}
 			}
 			while (Keybinds.sendHotCommand.consumeClick()) {
@@ -945,7 +1029,7 @@ public final class Main implements ClientModInitializer {
 					if (selectedCommand().contains("{text}")) {
 						client.gui.hud.setOverlayMessage(Component.translatable("voiceinject.hot.record"), false);
 					} else {
-						if (chat.send(client, selectedCommand())) client.gui.hud.setOverlayMessage(Component.translatable("voiceinject.hot.sent"), false);
+						if (chat.sendAll(client, HotCommands.split(selectedCommand()))) client.gui.hud.setOverlayMessage(Component.translatable("voiceinject.hot.sent"), false);
 					}
 					while (Keybinds.sendHotCommand.consumeClick()) {}
 					break;
@@ -1008,7 +1092,7 @@ public final class Main implements ClientModInitializer {
 					continue;
 				}
 				if (!pending.isEmpty()) {
-					if (selected < pending.size() && !chat.send(client, HotCommands.forSpeech(selectedCommand(), pending.get(selected)))) {
+					if (selected < pending.size() && !chat.sendAll(client, HotCommands.forSpeechAll(selectedCommand(), pending.get(selected)))) {
 						drainClicks();
 						return;
 					}
@@ -1028,13 +1112,14 @@ public final class Main implements ClientModInitializer {
 		}
 
 		private void showPreview(Minecraft client) {
-			if (selected < pending.size() && HotCommands.forSpeech(selectedCommand(), pending.get(selected)).length() > 256) {
+			if (selected < pending.size() && HotCommands.forSpeechAll(selectedCommand(), pending.get(selected)).stream()
+					.anyMatch(message -> message.trim().length() > 256)) {
 				client.gui.hud.setOverlayMessage(Component.translatable("voiceinject.hot.preview_too_long"), false);
 				return;
 			}
 			Component option = selected == pending.size()
 					? Component.translatable("voiceinject.discard")
-					: Component.literal(HotCommands.forSpeech(selectedCommand(), pending.get(selected)));
+					: Component.literal(String.join(" | ", HotCommands.forSpeechAll(selectedCommand(), pending.get(selected))));
 			Component preview = Component.translatable("voiceinject.preview",
 					selected + 1, pending.size() + 1,
 					option,
@@ -1082,7 +1167,7 @@ public final class Main implements ClientModInitializer {
 					announcedSelection = -1;
 					showPreview(client);
 				} else {
-					chat.send(client, HotCommands.forSpeech(command, text.get(0)));
+					chat.sendAll(client, HotCommands.forSpeechAll(command, text.get(0)));
 					client.gui.hud.setOverlayMessage(Component.empty(), false);
 				}
 			}));
