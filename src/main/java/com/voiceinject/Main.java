@@ -10,17 +10,19 @@ package com.voiceinject;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
-import java.time.Duration;
+import java.security.DigestInputStream;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.Comparator;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -125,7 +127,7 @@ public final class Main implements ClientModInitializer {
 	/** Settings saved in the instance config directory. */
 	public static final class Config {
 		public RecordingMode mode = RecordingMode.HOLD;
-		public SpeechModel speechModel = SpeechModel.SMALL;
+		public SpeechModel speechModel = SpeechModel.LGRAPH;
 		public List<String> hotCommands = List.of();
 		public String microphoneSource = "@DEFAULT_SOURCE@";
 		private static Path path() {
@@ -136,8 +138,8 @@ public final class Main implements ClientModInitializer {
 			if (Files.exists(path())) {
 				try {
 					JsonObject saved = JsonParser.parseString(Files.readString(path())).getAsJsonObject();
-					if (saved.has("mode")) result.mode = RecordingMode.valueOf(saved.get("mode").getAsString());
-					if (saved.has("speechModel")) result.speechModel = SpeechModel.valueOf(saved.get("speechModel").getAsString());
+					result.mode = enumOr(saved, "mode", RecordingMode.class, result.mode);
+					result.speechModel = enumOr(saved, "speechModel", SpeechModel.class, result.speechModel);
 					if (saved.has("microphoneSource") && saved.get("microphoneSource").isJsonPrimitive()) {
 						result.microphoneSource = saved.get("microphoneSource").getAsString();
 					}
@@ -150,9 +152,21 @@ public final class Main implements ClientModInitializer {
 						}
 					}
 					result.hotCommands = List.copyOf(commands);
-				} catch (Exception e) { LOGGER.warn("Could not load voice settings; using hold mode", e); }
+				} catch (Exception e) {
+					// The next save overwrites the file, so keep the unreadable one for the player to recover.
+					LOGGER.warn("Could not load voice settings; using defaults and keeping a copy in voiceinject.json.bak", e);
+					try { Files.copy(path(), path().resolveSibling("voiceinject.json.bak"), StandardCopyOption.REPLACE_EXISTING); }
+					catch (IOException copy) { LOGGER.warn("Could not back up voice settings", copy); }
+				}
 			}
 			return result;
+		}
+		/** One bad or outdated value falls back to its default instead of discarding the rest of the file. */
+		private static <E extends Enum<E>> E enumOr(JsonObject saved, String key, Class<E> type, E fallback) {
+			JsonElement value = saved.get(key);
+			if (value == null || !value.isJsonPrimitive()) return fallback;
+			try { return Enum.valueOf(type, value.getAsString()); }
+			catch (IllegalArgumentException e) { LOGGER.warn("Ignoring unknown {} '{}' in voice settings", key, value.getAsString()); return fallback; }
 		}
 		public boolean save() {
 			try {
@@ -194,9 +208,23 @@ public final class Main implements ClientModInitializer {
 			return Component.translatable("voiceinject.microphone", source);
 		}
 		private Component modelLabel() {
-			return Component.translatable("voiceinject.model",
-					Component.translatable("voiceinject.model." + settings.speechModel.name().toLowerCase(java.util.Locale.ROOT)),
-					settings.speechModel.downloadSize());
+			return Component.translatable("voiceinject.model", modelName(settings.speechModel));
+		}
+		/** Whether the selected model is installed, downloading (with progress), unpacking or failed; read every frame. */
+		private Component modelStatus() {
+			SpeechModel selected = settings.speechModel;
+			SpeechToText.Progress progress = controller.speechToText.progress(selected);
+			if (progress != null) {
+				if (progress.unpacking()) return Component.translatable("voiceinject.model.status.unpacking").withColor(0xFFFFFF80);
+				return (progress.total() > 0
+						? Component.translatable("voiceinject.model.status.progress", progress.received() * 100 / progress.total(),
+								progress.received() / 1_000_000, progress.total() / 1_000_000)
+						: Component.translatable("voiceinject.model.status.received", progress.received() / 1_000_000)).withColor(0xFFFFFF80);
+			}
+			if (controller.speechToText.failed(selected)) return Component.translatable("voiceinject.model.status.failed").withColor(0xFFFF5555);
+			return controller.speechToText.installed(selected)
+					? Component.translatable("voiceinject.model.status.installed").withColor(0xFF80FF80)
+					: Component.translatable("voiceinject.model.status.missing").withColor(0xFFAAAAAA);
 		}
 		@Override protected void init() {
 			List<String> sources = MicrophoneCapture.availableSources();
@@ -204,48 +232,54 @@ public final class Main implements ClientModInitializer {
 				settings.mode = settings.mode == RecordingMode.HOLD ? RecordingMode.TAP : RecordingMode.HOLD;
 				saveFailed = !settings.save();
 				button.setMessage(modeLabel());
-			}).bounds(width / 2 - 100, height / 2 - 56, 200, 20).build());
+			}).bounds(width / 2 - 100, height / 2 - 84, 200, 20).build());
 			addRenderableWidget(Button.builder(modelLabel(), button -> {
 				// No download here: the consent screen asks when settings close or recording starts.
 				settings.speechModel = settings.speechModel.next();
 				saveFailed = !settings.save();
 				button.setMessage(modelLabel());
-			}).bounds(width / 2 - 100, height / 2 - 32, 200, 20).build());
+			}).bounds(width / 2 - 100, height / 2 - 60, 200, 20).build());
 			addRenderableWidget(Button.builder(microphoneLabel(), button -> {
 				int current = sources.indexOf(settings.microphoneSource);
 				settings.microphoneSource = sources.get((current + 1) % sources.size());
 				saveFailed = !settings.save();
 				button.setMessage(microphoneLabel());
-			}).bounds(width / 2 - 100, height / 2 - 8, 200, 20).build());
+			}).bounds(width / 2 - 100, height / 2 - 12, 200, 20).build());
 			addRenderableWidget(Button.builder(Component.translatable("voiceinject.keybinds"), button ->
 					minecraft.gui.setScreen(new KeyBindsScreen(this, minecraft.options)))
-					.bounds(width / 2 - 100, height / 2 + 16, 98, 20).build());
+					.bounds(width / 2 - 100, height / 2 + 12, 98, 20).build());
 			addRenderableWidget(Button.builder(Component.translatable("voiceinject.hot.title"), button ->
 					minecraft.gui.setScreen(new HotCommandScreen(this, settings)))
-					.bounds(width / 2 + 2, height / 2 + 16, 98, 20).build());
+					.bounds(width / 2 + 2, height / 2 + 12, 98, 20).build());
 			addRenderableWidget(Button.builder(Component.translatable("gui.done"), button -> onClose())
 					.bounds(width / 2 - 100, height / 2 + 58, 200, 20).build());
 		}
 		@Override public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
 			super.extractRenderState(graphics, mouseX, mouseY, partialTick);
-			graphics.centeredText(font, title, width / 2, height / 2 - 82, 0xFFFFFFFF);
-			graphics.centeredText(font, Component.translatable("voiceinject.settings.help"), width / 2, height / 2 + 42, 0xFFCCCCCC);
+			graphics.centeredText(font, title, width / 2, height / 2 - 100, 0xFFFFFFFF);
+			SpeechModel selected = settings.speechModel;
+			graphics.centeredText(font, Component.translatable("voiceinject.model.sizes", selected.downloadSize(), selected.installedSize(), selected.memorySize()),
+					width / 2, height / 2 - 36, 0xFFCCCCCC);
+			graphics.centeredText(font, modelStatus(), width / 2, height / 2 - 25, 0xFFFFFFFF);
+			graphics.centeredText(font, Component.translatable("voiceinject.settings.help"), width / 2, height / 2 + 40, 0xFFCCCCCC);
 			if (saveFailed) graphics.centeredText(font, Component.translatable("voiceinject.settings.save_failed"), width / 2, height / 2 + 82, 0xFFFF5555);
 		}
 		@Override public void onClose() {
-			if (!controller.offerDownload(minecraft, parent)) minecraft.gui.setScreen(parent);
+			// After Okay the player returns here to watch the download; No leaves settings.
+			if (!controller.offerDownload(minecraft, this, parent)) minecraft.gui.setScreen(parent);
 		}
 		@Override public boolean isPauseScreen() { return false; }
 	}
 
 	/** Asks before a speech model is downloaded for the first time. */
 	public static final class ModelConsentScreen extends Screen {
-		private final Screen parent;
+		private final Screen accepted, declined;
 		private final SpeechModel model;
 		private final SpeechToText speechToText;
-		ModelConsentScreen(Screen parent, SpeechModel model, SpeechToText speechToText) {
+		ModelConsentScreen(Screen accepted, Screen declined, SpeechModel model, SpeechToText speechToText) {
 			super(Component.translatable("voiceinject.consent.title"));
-			this.parent = parent;
+			this.accepted = accepted;
+			this.declined = declined;
 			this.model = model;
 			this.speechToText = speechToText;
 		}
@@ -257,8 +291,9 @@ public final class Main implements ClientModInitializer {
 		}
 		private void answer(boolean consent) {
 			if (consent) speechToText.prepare(model);
-			minecraft.gui.setScreen(parent);
-			if (minecraft.player != null) {
+			Screen next = consent ? accepted : declined;
+			minecraft.gui.setScreen(next);
+			if (next == null && minecraft.player != null) {
 				VoiceController.showStatus(minecraft, consent
 						? Component.translatable("voiceinject.model_downloading", modelName(model), model.downloadSize())
 						: Component.translatable("voiceinject.consent.declined"));
@@ -268,7 +303,7 @@ public final class Main implements ClientModInitializer {
 			super.extractRenderState(graphics, mouseX, mouseY, partialTick);
 			String key = "voiceinject.model." + model.name().toLowerCase(java.util.Locale.ROOT);
 			graphics.centeredText(font, title, width / 2, height / 2 - 66, 0xFFFFFFFF);
-			graphics.centeredText(font, Component.translatable("voiceinject.consent.size", modelName(model), model.downloadSize(), model.installedSize()),
+			graphics.centeredText(font, Component.translatable("voiceinject.consent.size", modelName(model), model.downloadSize(), model.installedSize(), model.memorySize()),
 					width / 2, height / 2 - 44, 0xFFFFFFFF);
 			graphics.centeredText(font, Component.translatable(key + ".pros"), width / 2, height / 2 - 26, 0xFF80FF80);
 			graphics.centeredText(font, Component.translatable(key + ".cons"), width / 2, height / 2 - 14, 0xFFFF9090);
@@ -388,6 +423,15 @@ public final class Main implements ClientModInitializer {
 		private Keybinds() {
 		}
 
+		/** Another mod's mapping on the same key as ours, or null. Vanilla mappings may share, as C does with Save Hotbar. */
+		static KeyMapping modConflict(Minecraft client, KeyMapping key) {
+			if (key.isUnbound()) return null;
+			for (KeyMapping other : client.options.keyMappings) {
+				if (other.getCategory() != category && !other.getCategory().id().getNamespace().equals("minecraft") && other.same(key)) return other;
+			}
+			return null;
+		}
+
 		public static void register() {
 			category = KeyMapping.Category.register(Identifier.fromNamespaceAndPath(MOD_ID, "voice"));
 			cycleHotCommand = KeyMappingHelper.registerKeyMapping(new KeyMapping("key.voiceinject.cycle_hot_command",
@@ -443,14 +487,20 @@ public final class Main implements ClientModInitializer {
 			sources.add("@DEFAULT_SOURCE@");
 			if (!isLinux()) return sources;
 			try {
-				Process query = new ProcessBuilder("pactl", "list", "short", "sources").start();
+				Process query = new ProcessBuilder("pactl", "list", "short", "sources")
+						.redirectError(ProcessBuilder.Redirect.DISCARD).start();
+				// Runs on the render thread: a stuck sound server must not freeze the game.
+				if (!query.waitFor(1, TimeUnit.SECONDS)) {
+					query.destroyForcibly();
+					LOGGER.warn("pactl did not answer within a second; listing only the default microphone");
+					return List.copyOf(sources);
+				}
 				try (var reader = query.inputReader()) {
 					reader.lines().map(line -> line.split("\\t"))
 							.filter(columns -> columns.length > 1 && !columns[1].endsWith(".monitor"))
 							.map(columns -> columns[1]).filter(source -> !sources.contains(source))
 							.forEach(sources::add);
 				}
-				query.waitFor();
 			} catch (IOException e) {
 				LOGGER.debug("PulseAudio source listing unavailable", e);
 			} catch (InterruptedException e) {
@@ -496,8 +546,9 @@ public final class Main implements ClientModInitializer {
 					opened.start();
 					sampleRate = opened.getFormat().getSampleRate();
 				}
-			} catch (LineUnavailableException | SecurityException e) {
+			} catch (LineUnavailableException | RuntimeException e) {
 				recording.set(false);
+				if (opened != null) closeQuietly(opened);
 				if (process != null) process.destroyForcibly();
 				LOGGER.error("Could not start microphone recording", e);
 				return false;
@@ -640,7 +691,10 @@ public final class Main implements ClientModInitializer {
 			thread.setDaemon(true);
 			return thread;
 		});
-		private final Set<SpeechModel> downloading = ConcurrentHashMap.newKeySet();
+		/** Models being downloaded, with their progress for the settings menu. */
+		private final Map<SpeechModel, Progress> downloads = new ConcurrentHashMap<>();
+		/** Models whose last download failed, until the player tries again. */
+		private final Set<SpeechModel> failed = ConcurrentHashMap.newKeySet();
 
 		private volatile Model model;
 		private volatile SpeechModel loadedModel;
@@ -649,6 +703,13 @@ public final class Main implements ClientModInitializer {
 			// Nothing is downloaded until the player agrees on ModelConsentScreen.
 			this.config = config;
 		}
+
+		/** Bytes received of total (-1 when the server does not say), or unpacking once the download is verified. */
+		record Progress(long received, long total, boolean unpacking) {}
+
+		Progress progress(SpeechModel selected) { return downloads.get(selected); }
+		boolean failed(SpeechModel selected) { return failed.contains(selected); }
+		boolean installed(SpeechModel selected) { return modelReady(selected); }
 
 		static final class ModelUnavailableException extends Exception {
 			final SpeechModel speechModel;
@@ -662,34 +723,40 @@ public final class Main implements ClientModInitializer {
 
 		/** True when the model is neither on disk nor downloading, so the player must be asked first. */
 		boolean needsConsent(SpeechModel selected) {
-			return !modelReady(selected) && !downloading.contains(selected);
+			return !modelReady(selected) && !downloads.containsKey(selected);
 		}
 
 		/** Downloads the model in the background. Call only after the player has agreed. */
 		void prepare(SpeechModel selected) {
-			if (modelReady(selected) || !downloading.add(selected)) {
+			if (modelReady(selected) || downloads.putIfAbsent(selected, new Progress(0, -1, false)) != null) {
 				return;
 			}
+			failed.remove(selected);
 			downloadExecutor.execute(() -> {
 				try {
 					ensureModelOnDisk(selected);
 					LOGGER.info("Downloaded {} Vosk model", selected);
 				} catch (Exception e) {
+					failed.add(selected);
 					LOGGER.error("Could not download {} Vosk model", selected, e);
 				} finally {
-					downloading.remove(selected);
+					downloads.remove(selected);
 				}
 			});
 		}
 
 		private boolean modelReady(SpeechModel selected) {
-			return isModelReady(FabricLoader.getInstance().getConfigDir().resolve("voiceinject").resolve(selected.directory()));
+			return !downloads.containsKey(selected) && isModelReady(modelsDir().resolve(selected.directory()));
+		}
+
+		private static Path modelsDir() {
+			return FabricLoader.getInstance().getConfigDir().resolve("voiceinject");
 		}
 
 		public CompletableFuture<List<String>> transcribe(byte[] pcm, float sampleRate) {
 			SpeechModel selected = config.speechModel;
 			if (!modelReady(selected)) {
-				return CompletableFuture.failedFuture(new ModelUnavailableException(selected, downloading.contains(selected)));
+				return CompletableFuture.failedFuture(new ModelUnavailableException(selected, downloads.containsKey(selected)));
 			}
 			return CompletableFuture.supplyAsync(() -> transcribeBlocking(pcm, sampleRate), executor);
 		}
@@ -708,11 +775,8 @@ public final class Main implements ClientModInitializer {
 					recognizer.setMaxAlternatives(10);
 					recognizer.acceptWaveForm(sixteenKhz, sixteenKhz.length);
 					List<String> text = extractAlternatives(recognizer.getFinalResult());
-					if (text.isEmpty()) {
-						LOGGER.info("No speech detected");
-					} else {
-						LOGGER.info("Speech detected: {}", text);
-					}
+					// Never log the words themselves: players share latest.log when asking for help.
+					LOGGER.info("Speech recognition finished with {} predictions", text.size());
 					return text;
 				}
 			} catch (Exception t) {
@@ -725,48 +789,72 @@ public final class Main implements ClientModInitializer {
 				return model;
 			}
 			if (!modelReady(selected)) {
-				throw new ModelUnavailableException(selected, downloading.contains(selected));
+				throw new ModelUnavailableException(selected, downloads.containsKey(selected));
 			}
 			LibVosk.setLogLevel(LogLevel.WARNINGS);
-			Path modelDir = FabricLoader.getInstance().getConfigDir().resolve("voiceinject").resolve(selected.directory());
+			Path modelDir = modelsDir().resolve(selected.directory());
+			// Free the old model before loading the new one, so two models never sit in memory together.
+			closeModel();
+			// Installs from before folders were skipped still have them; Vosk would load them into memory.
+			for (String folder : selected.skippedFolders()) deleteRecursively(modelDir.resolve(folder));
 			LOGGER.info("Loading {} Vosk model from {}", selected, modelDir);
-			Model replacement = new Model(modelDir.toString());
-			Model previous = model;
-			model = null;
-			loadedModel = null;
-			if (previous != null) {
-				try {
-					previous.close();
-				} catch (RuntimeException e) {
-					LOGGER.warn("Could not close previous Vosk model", e);
-				}
+			try {
+				model = new Model(modelDir.toString());
+			} catch (IOException e) {
+				// A damaged install (for example one cut short by an older version) would fail forever; remove it so the player is offered a fresh download.
+				LOGGER.error("Could not load {} Vosk model; deleting it so it can be downloaded again", selected, e);
+				deleteRecursively(modelDir);
+				throw new ModelUnavailableException(selected, false);
 			}
-			model = replacement;
 			loadedModel = selected;
 			LOGGER.info("Vosk model loaded: {}", selected);
 			return model;
 		}
 
-		private static Path ensureModelOnDisk(SpeechModel selected) throws IOException, InterruptedException {
-			Path modelDir = FabricLoader.getInstance().getConfigDir().resolve("voiceinject").resolve(selected.directory());
+		/** Frees the loaded model, for example after leaving a world. Runs after any transcription in progress. */
+		void unload() {
+			executor.execute(this::closeModel);
+		}
+
+		private void closeModel() {
+			Model previous = model;
+			model = null;
+			loadedModel = null;
+			if (previous == null) return;
+			try {
+				previous.close();
+				LOGGER.info("Vosk model unloaded");
+			} catch (RuntimeException e) {
+				LOGGER.warn("Could not close Vosk model", e);
+			}
+		}
+
+		private Path ensureModelOnDisk(SpeechModel selected) throws IOException {
+			Path parent = modelsDir();
+			Path modelDir = parent.resolve(selected.directory());
 			if (isModelReady(modelDir)) {
 				return modelDir;
 			}
-			if (Files.exists(modelDir)) {
-				deleteRecursively(modelDir);
-			}
-			Path parent = modelDir.getParent();
+			deleteRecursively(modelDir);
 			Files.createDirectories(parent);
+			// Work files sit next to the model, not in /tmp, which is often RAM-backed; leftovers from a killed game are replaced here.
+			Path zip = parent.resolve(selected.directory() + ".zip.part");
+			Path staging = parent.resolve(selected.directory() + ".extracting");
+			deleteRecursively(staging);
 			LOGGER.info("Downloading {} Vosk model ({}) from {}", selected, selected.downloadSize(), selected.downloadUri());
-			Path zip = Files.createTempFile("voiceinject-vosk-", ".zip");
 			try {
-				download(selected.downloadUri(), zip);
-				unzip(zip, parent);
+				download(selected, zip);
+				downloads.computeIfPresent(selected, (key, progress) -> new Progress(progress.received(), progress.total(), true));
+				unzip(zip, staging, selected);
+				Path extracted = staging.resolve(selected.directory());
+				if (!isModelReady(extracted)) {
+					throw new IOException("Vosk model missing after extract: " + extracted);
+				}
+				// The model appears all at once, so a half-extracted folder is never mistaken for a ready one.
+				Files.move(extracted, modelDir, StandardCopyOption.ATOMIC_MOVE);
 			} finally {
 				Files.deleteIfExists(zip);
-			}
-			if (!isModelReady(modelDir)) {
-				throw new IOException("Vosk model missing after extract: " + modelDir);
+				deleteRecursively(staging);
 			}
 			return modelDir;
 		}
@@ -776,30 +864,52 @@ public final class Main implements ClientModInitializer {
 					&& Files.isRegularFile(modelDir.resolve("am").resolve("final.mdl"));
 		}
 
-		private static void download(URI uri, Path dest) throws IOException, InterruptedException {
-			HttpClient client = HttpClient.newBuilder()
-					.followRedirects(HttpClient.Redirect.NORMAL)
-					.connectTimeout(Duration.ofSeconds(30))
-					.build();
-			HttpRequest request = HttpRequest.newBuilder(uri)
-					.timeout(Duration.ofMinutes(30))
-					.GET()
-					.build();
-			HttpResponse<Path> response = client.send(request, HttpResponse.BodyHandlers.ofFile(dest));
-			int status = response.statusCode();
-			if (status < 200 || status >= 300) {
-				throw new IOException("Download failed: HTTP " + status);
+		private void download(SpeechModel selected, Path dest) throws IOException {
+			// HttpURLConnection follows redirects but never from HTTPS to HTTP.
+			HttpURLConnection connection = (HttpURLConnection) selected.downloadUri().toURL().openConnection();
+			connection.setConnectTimeout(30_000);
+			// A stalled transfer fails after a minute instead of showing "downloading" until the game restarts.
+			connection.setReadTimeout(60_000);
+			MessageDigest digest;
+			try {
+				int status = connection.getResponseCode();
+				if (status < 200 || status >= 300) {
+					throw new IOException("Download failed: HTTP " + status);
+				}
+				try { digest = MessageDigest.getInstance("SHA-256"); }
+				catch (NoSuchAlgorithmException e) { throw new IOException(e); }
+				long total = connection.getContentLengthLong();
+				try (InputStream body = new DigestInputStream(connection.getInputStream(), digest);
+						OutputStream out = Files.newOutputStream(dest)) {
+					byte[] chunk = new byte[1 << 16];
+					long received = 0;
+					for (int count; (count = body.read(chunk)) != -1; ) {
+						out.write(chunk, 0, count);
+						received += count;
+						downloads.put(selected, new Progress(received, total, false));
+					}
+				}
+			} finally {
+				connection.disconnect();
+			}
+			String actual = HexFormat.of().formatHex(digest.digest());
+			if (!actual.equals(selected.sha256())) {
+				throw new IOException("Downloaded model failed its checksum (expected " + selected.sha256() + ", got " + actual + ")");
 			}
 		}
 
-		private static void unzip(Path zipFile, Path destDir) throws IOException {
+		private static void unzip(Path zipFile, Path destDir, SpeechModel selected) throws IOException {
 			Path destAbs = destDir.toAbsolutePath().normalize();
+			List<Path> skipped = selected.skippedFolders().stream().map(folder -> destAbs.resolve(selected.directory()).resolve(folder)).toList();
 			try (InputStream in = Files.newInputStream(zipFile); ZipInputStream zis = new ZipInputStream(in)) {
 				ZipEntry entry;
 				while ((entry = zis.getNextEntry()) != null) {
 					Path out = destAbs.resolve(entry.getName()).normalize();
 					if (!out.startsWith(destAbs)) {
 						throw new IOException("Zip entry outside target: " + entry.getName());
+					}
+					if (skipped.stream().anyMatch(out::startsWith)) {
+						continue;
 					}
 					if (entry.isDirectory()) {
 						Files.createDirectories(out);
@@ -837,19 +947,13 @@ public final class Main implements ClientModInitializer {
 			byte[] out = new byte[dstSamples * 2];
 			double step = fromRate / TARGET_RATE;
 			for (int i = 0; i < dstSamples; i++) {
-				double srcIndex = i * step;
-				int i0 = Math.min((int) srcIndex, srcSamples - 1);
-				int i1 = Math.min(i0 + 1, srcSamples - 1);
-				double t = srcIndex - i0;
-				int s0 = readLe16(pcm, i0);
-				int s1 = readLe16(pcm, i1);
-				int sample = (int) Math.round(s0 + (s1 - s0) * t);
-				if (sample > Short.MAX_VALUE) {
-					sample = Short.MAX_VALUE;
-				} else if (sample < Short.MIN_VALUE) {
-					sample = Short.MIN_VALUE;
-				}
-				writeLe16(out, i, sample);
+				// Average every source sample this output sample covers: a box low-pass that keeps
+				// 48/44.1 kHz noise above 8 kHz from folding into the speech band.
+				int start = Math.min((int) (i * step), srcSamples - 1);
+				int end = Math.max(start + 1, Math.min(srcSamples, (int) ((i + 1) * step)));
+				long sum = 0;
+				for (int j = start; j < end; j++) sum += readLe16(pcm, j);
+				writeLe16(out, i, (int) Math.round((double) sum / (end - start)));
 			}
 			return out;
 		}
@@ -895,6 +999,8 @@ public final class Main implements ClientModInitializer {
 		private final java.util.ArrayDeque<String> queued = new java.util.ArrayDeque<>();
 		private final java.util.Random random = new java.util.Random();
 		private int wait;
+		/** Our estimate of the server's chat spam counter for this connection. */
+		private int spam;
 
 		public boolean send(Minecraft client, String text) {
 			if (client.player == null) {
@@ -910,6 +1016,7 @@ public final class Main implements ClientModInitializer {
 				client.gui.hud.setOverlayMessage(Component.translatable("voiceinject.hot.too_long"), false);
 				return false;
 			}
+			spam += HotCommands.SPAM_PER_MESSAGE;
 			if (message.startsWith("/")) {
 				client.player.connection.sendCommand(message.substring(1));
 			} else {
@@ -932,6 +1039,10 @@ public final class Main implements ClientModInitializer {
 					return false;
 				}
 			}
+			if (!HotCommands.safeToSend(spam, messages.size())) {
+				client.gui.hud.setOverlayMessage(Component.translatable("voiceinject.slow_down"), false);
+				return false;
+			}
 			queued.clear();
 			if (!send(client, messages.get(0))) return false;
 			queued.addAll(messages.subList(1, messages.size()));
@@ -941,13 +1052,14 @@ public final class Main implements ClientModInitializer {
 
 		/** Sends the next waiting message when its pause is over; call once per client tick. */
 		public void tick(Minecraft client) {
+			if (spam > 0) spam--;
 			if (queued.isEmpty() || --wait > 0) return;
 			if (!send(client, queued.poll())) queued.clear();
 			wait = HotCommands.spacingTicks(random);
 		}
 
 		/** Drops waiting messages, for example after leaving a world. */
-		public void clear() { queued.clear(); }
+		public void clear() { queued.clear(); spam = 0; }
 	}
 
 	/**
@@ -969,8 +1081,12 @@ public final class Main implements ClientModInitializer {
 		private int hotCommand = -1;
 		private int session;
 		private int transcription;
+		/** The transcription whose result is still on its way; H waits for it. Stale once transcription moves on. */
+		private int awaitedTranscription = -1;
 		private Object connection;
 		private boolean showConfigOnBoot = true;
+		/** The record key shares its key with another mod this tick, so holding it must not record. */
+		private boolean recordBlocked;
 
 		public VoiceController(Config config, MicrophoneCapture microphone, SpeechToText speechToText, ChatInjector chat) {
 			this.config = config;
@@ -988,6 +1104,8 @@ public final class Main implements ClientModInitializer {
 				return;
 			}
 			if (client.player == null || connection != client.player.connection) {
+				// Leaving a world frees the model's memory; the next recording loads it again.
+				if (connection != null) speechToText.unload();
 				connection = client.player == null ? null : client.player.connection;
 				session++;
 				transcription++;
@@ -1017,6 +1135,7 @@ public final class Main implements ClientModInitializer {
 					return;
 				}
 			}
+			recordBlocked = ignoreConflictingKeys(client);
 			if (microphone.hasCompletedRecording()) { finishSession(client); return; }
 			while (Keybinds.cycleHotCommand.consumeClick()) {
 				if (client.gui.screen() == null) {
@@ -1026,7 +1145,8 @@ public final class Main implements ClientModInitializer {
 				}
 			}
 			while (Keybinds.sendHotCommand.consumeClick()) {
-				if (client.gui.screen() == null && !microphone.isRecording() && pending.isEmpty() && hotCommand >= 0) {
+				if (client.gui.screen() == null && !microphone.isRecording() && pending.isEmpty() && hotCommand >= 0
+						&& awaitedTranscription != transcription) {
 					if (selectedCommand().contains("{text}")) {
 						client.gui.hud.setOverlayMessage(Component.translatable("voiceinject.hot.record"), false);
 					} else {
@@ -1051,19 +1171,39 @@ public final class Main implements ClientModInitializer {
 			}
 		}
 
+		/**
+		 * Drops presses of VoiceInject's action keys while another mod (such as a voice chat push-to-talk) uses the
+		 * same key, so pressing that key never also records or sends. Returns whether the record key is blocked.
+		 */
+		private static boolean ignoreConflictingKeys(Minecraft client) {
+			boolean recordBlocked = false;
+			for (KeyMapping key : new KeyMapping[] {Keybinds.record, Keybinds.cycleAlternative, Keybinds.cycleHotCommand, Keybinds.sendHotCommand}) {
+				KeyMapping other = Keybinds.modConflict(client, key);
+				if (other == null) continue;
+				recordBlocked |= key == Keybinds.record;
+				boolean pressed = false;
+				while (key.consumeClick()) pressed = true;
+				if (pressed && client.gui.screen() == null) {
+					client.gui.hud.setOverlayMessage(Component.translatable("voiceinject.key_conflict",
+							key.getTranslatedKeyMessage(), Component.translatable(other.getName())), false);
+				}
+			}
+			return recordBlocked;
+		}
+
 		private String selectedCommand() {
 			return hotCommand >= 0 && hotCommand < config.hotCommands.size() ? config.hotCommands.get(hotCommand) : "";
 		}
 
 		/** Opens the download consent screen if the selected model is missing; returns whether it did. */
-		boolean offerDownload(Minecraft client, Screen parent) {
+		boolean offerDownload(Minecraft client, Screen accepted, Screen declined) {
 			if (!speechToText.needsConsent(config.speechModel)) return false;
-			client.gui.setScreen(new ModelConsentScreen(parent, config.speechModel, speechToText));
+			client.gui.setScreen(new ModelConsentScreen(accepted, declined, config.speechModel, speechToText));
 			return true;
 		}
 
 		private void startRecording(Minecraft client) {
-			if (offerDownload(client, null)) {
+			if (offerDownload(client, null, null)) {
 				drainClicks();
 				return;
 			}
@@ -1078,7 +1218,7 @@ public final class Main implements ClientModInitializer {
 		}
 
 		private void tickHold(Minecraft client) {
-			boolean down = Keybinds.record.isDown() && client.gui.screen() == null;
+			boolean down = Keybinds.record.isDown() && client.gui.screen() == null && !recordBlocked;
 			if (down && !holdWasDown) {
 				startRecording(client);
 			} else if (!down && holdWasDown && microphone.isRecording()) {
@@ -1137,11 +1277,13 @@ public final class Main implements ClientModInitializer {
 			CompletableFuture<MicrophoneCapture.AudioClip> captured = microphone.stop();
 			int requestSession = session;
 			int requestTranscription = ++transcription;
+			awaitedTranscription = requestTranscription;
 			boolean preview = config.mode == RecordingMode.TAP;
 			String command = selectedCommand();
 			client.gui.hud.setOverlayMessage(Component.translatable("voiceinject.transcribing"), false);
 			captured.thenCompose(clip -> speechToText.transcribe(clip.pcm(), clip.sampleRate())).whenComplete((text, error) -> client.execute(() -> {
 				if (requestSession != session || requestTranscription != transcription || client.player == null) return;
+				awaitedTranscription = -1;
 				drainClicks();
 				microphone.discard();
 				if (error != null) {
@@ -1152,7 +1294,7 @@ public final class Main implements ClientModInitializer {
 							showStatus(client, Component.translatable("voiceinject.model_downloading",
 									modelName(unavailable.speechModel), unavailable.speechModel.downloadSize()));
 						} else if (client.gui.screen() == null) {
-							offerDownload(client, null);
+							offerDownload(client, null, null);
 						}
 						return;
 					}
