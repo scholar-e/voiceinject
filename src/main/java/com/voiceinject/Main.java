@@ -508,7 +508,8 @@ public final class Main implements ClientModInitializer {
 			}
 			return List.copyOf(sources);
 		}
-		public boolean start() {
+		/** Starts recording; each captured chunk also goes to {@code listener}, on the microphone thread. */
+		public boolean start(java.util.function.Consumer<AudioClip> listener) {
 			if (!recording.compareAndSet(false, true)) return false;
 			synchronized (buffer) {
 				buffer.reset();
@@ -526,9 +527,8 @@ public final class Main implements ClientModInitializer {
 								"--rate=16000", "--format=s16le", "--channels=1", "--raw")
 								.redirectError(ProcessBuilder.Redirect.DISCARD).start();
 						input = process.getInputStream();
-						if (process.waitFor(100, TimeUnit.MILLISECONDS)) {
-							throw new IOException("parec exited immediately with status " + process.exitValue());
-						}
+						// No wait for parec here: that froze the game for 100 ms per recording. The capture thread
+						// falls back to Java Sound if parec ends before sending any audio.
 						sampleRate = 16000f;
 						LOGGER.info("Recording with PulseAudio/PipeWire source {}", source);
 					} catch (IOException e) {
@@ -552,11 +552,6 @@ public final class Main implements ClientModInitializer {
 				if (process != null) process.destroyForcibly();
 				LOGGER.error("Could not start microphone recording", e);
 				return false;
-			} catch (InterruptedException e) {
-				Thread.currentThread().interrupt();
-				recording.set(false);
-				if (process != null) process.destroyForcibly();
-				return false;
 			}
 			int id;
 			synchronized (session) {
@@ -568,7 +563,7 @@ public final class Main implements ClientModInitializer {
 			TargetDataLine captureLine = opened;
 			InputStream captureStream = input;
 			Process captureProcess = process;
-			Thread capture = new Thread(() -> captureLoop(id, captureLine, captureStream, captureProcess), "voiceinject-mic");
+			Thread capture = new Thread(() -> captureLoop(id, captureLine, captureStream, captureProcess, listener), "voiceinject-mic");
 			capture.setDaemon(true);
 			worker = capture;
 			capture.start();
@@ -609,18 +604,48 @@ public final class Main implements ClientModInitializer {
 		}
 		public void close() { discard(); }
 
-		private void captureLoop(int id, TargetDataLine opened, InputStream input, Process process) {
+		private void captureLoop(int id, TargetDataLine opened, InputStream input, Process process,
+				java.util.function.Consumer<AudioClip> listener) {
 			try {
-				int maximum = (int) sampleRate * 2 * MAX_SECONDS;
+				float rate = sampleRate;
+				int maximum = (int) rate * 2 * MAX_SECONDS;
+				boolean heard = false;
+				// A pipe read can end mid-sample; the odd byte waits at the front of the next read.
+				int carry = 0;
 				byte[] chunk = new byte[READ_CHUNK];
 				while (recording.get() && session.get() == id) {
-					int count = input != null ? input.read(chunk) : opened.read(chunk, 0, chunk.length);
-					if (count <= 0) break;
+					int count = input != null ? input.read(chunk, carry, chunk.length - carry) : opened.read(chunk, 0, chunk.length);
+					if (count <= 0) {
+						if (input == null || heard || !recording.get() || session.get() != id) break;
+						// parec ended before sending audio (no sound server, missing device): use Java Sound instead.
+						LOGGER.warn("parec stopped before sending audio; falling back to Java Sound");
+						input.close();
+						input = null;
+						process.destroyForcibly();
+						opened = openLine();
+						opened.start();
+						synchronized (session) {
+							if (session.get() != id) break;
+							line = opened;
+						}
+						rate = opened.getFormat().getSampleRate();
+						sampleRate = rate;
+						maximum = (int) rate * 2 * MAX_SECONDS;
+						continue;
+					}
+					heard = true;
+					int whole = (carry + count) & ~1;
 					synchronized (buffer) {
 						if (session.get() != id || buffer.size() >= maximum) break;
-						buffer.write(chunk, 0, Math.min(count, maximum - buffer.size()));
+						int kept = Math.min(whole, maximum - buffer.size());
+						buffer.write(chunk, 0, kept);
+						if (kept > 0) listener.accept(new AudioClip(java.util.Arrays.copyOf(chunk, kept), rate));
 					}
+					carry = carry + count - whole;
+					if (carry == 1) chunk[0] = chunk[whole];
 				}
+			} catch (LineUnavailableException e) {
+				LOGGER.error("Could not start microphone recording", e);
 			} catch (IOException | RuntimeException e) {
 				if (recording.get()) LOGGER.error("Microphone capture failed", e);
 			} finally {
@@ -679,6 +704,8 @@ public final class Main implements ClientModInitializer {
 	/** Converts captured audio into chat text. */
 	public static final class SpeechToText {
 		private static final float TARGET_RATE = 16000f;
+		/** File in a model folder installed by this version: unpacked from a zip whose SHA-256 matched. */
+		private static final String VERIFIED_MARKER = ".voiceinject-verified";
 
 		private final Config config;
 		private final ExecutorService executor = Executors.newSingleThreadExecutor(runnable -> {
@@ -753,34 +780,73 @@ public final class Main implements ClientModInitializer {
 			return FabricLoader.getInstance().getConfigDir().resolve("voiceinject");
 		}
 
-		public CompletableFuture<List<String>> transcribe(byte[] pcm, float sampleRate) {
+		/**
+		 * Starts recognizing a recording. Audio is decoded as it is captured, so after the player stops talking only
+		 * the end of the speech is left to decode; the model also loads while they talk. Call {@link Recognition#finish}
+		 * or {@link Recognition#cancel} exactly once.
+		 */
+		Recognition begin() {
 			SpeechModel selected = config.speechModel;
 			if (!modelReady(selected)) {
-				return CompletableFuture.failedFuture(new ModelUnavailableException(selected, downloads.containsKey(selected)));
+				return new Recognition(new ModelUnavailableException(selected, downloads.containsKey(selected)));
 			}
-			return CompletableFuture.supplyAsync(() -> transcribeBlocking(pcm, sampleRate), executor);
+			Recognition recognition = new Recognition(null);
+			executor.execute(() -> recognition.open(selected));
+			return recognition;
 		}
 
-		private List<String> transcribeBlocking(byte[] pcm, float sampleRate) {
-			if (pcm.length == 0) {
-				return List.of();
-			}
-			try {
-				byte[] sixteenKhz = to16kHz(pcm, sampleRate);
-				if (sixteenKhz.length == 0) {
-					return List.of();
-				}
-				Model loaded = ensureModel(config.speechModel);
-				try (Recognizer recognizer = new Recognizer(loaded, TARGET_RATE)) {
+		/** One recording being recognized. Its state is touched only on the recognition thread, in submission order. */
+		final class Recognition implements java.util.function.Consumer<MicrophoneCapture.AudioClip> {
+			private Recognizer recognizer;
+			private Exception failure;
+
+			private Recognition(Exception failure) { this.failure = failure; }
+
+			private void open(SpeechModel selected) {
+				try {
+					recognizer = new Recognizer(ensureModel(selected), TARGET_RATE);
 					recognizer.setMaxAlternatives(10);
-					recognizer.acceptWaveForm(sixteenKhz, sixteenKhz.length);
-					List<String> text = extractAlternatives(recognizer.getFinalResult());
-					// Never log the words themselves: players share latest.log when asking for help.
-					LOGGER.info("Speech recognition finished with {} predictions", text.size());
-					return text;
+				} catch (Exception e) {
+					failure = e;
+					close();
 				}
-			} catch (Exception t) {
-				throw new java.util.concurrent.CompletionException(t);
+			}
+
+			/** Called on the microphone thread with each captured chunk. */
+			@Override public void accept(MicrophoneCapture.AudioClip chunk) {
+				executor.execute(() -> {
+					if (recognizer == null) return;
+					try {
+						byte[] sixteenKhz = to16kHz(chunk.pcm(), chunk.sampleRate());
+						recognizer.acceptWaveForm(sixteenKhz, sixteenKhz.length);
+					} catch (RuntimeException e) {
+						failure = e;
+						close();
+					}
+				});
+			}
+
+			CompletableFuture<List<String>> finish() {
+				return CompletableFuture.supplyAsync(() -> {
+					try {
+						if (failure != null) throw new java.util.concurrent.CompletionException(failure);
+						if (recognizer == null) return List.<String>of();
+						List<String> text = extractAlternatives(recognizer.getFinalResult());
+						// Never log the words themselves: players share latest.log when asking for help.
+						LOGGER.info("Speech recognition finished with {} predictions", text.size());
+						return text;
+					} finally {
+						close();
+					}
+				}, executor);
+			}
+
+			void cancel() { executor.execute(this::close); }
+
+			private void close() {
+				if (recognizer == null) return;
+				recognizer.close();
+				recognizer = null;
 			}
 		}
 
@@ -801,7 +867,9 @@ public final class Main implements ClientModInitializer {
 			try {
 				model = new Model(modelDir.toString());
 			} catch (IOException e) {
-				// A damaged install (for example one cut short by an older version) would fail forever; remove it so the player is offered a fresh download.
+				// A verified install is complete, so a failure there is environmental and a re-download would fail the same way.
+				if (Files.exists(modelDir.resolve(VERIFIED_MARKER))) throw e;
+				// An unmarked install may have been cut short by an older version; remove it so the player is offered a fresh download.
 				LOGGER.error("Could not load {} Vosk model; deleting it so it can be downloaded again", selected, e);
 				deleteRecursively(modelDir);
 				throw new ModelUnavailableException(selected, false);
@@ -850,6 +918,8 @@ public final class Main implements ClientModInitializer {
 				if (!isModelReady(extracted)) {
 					throw new IOException("Vosk model missing after extract: " + extracted);
 				}
+				// Marked before the move, so the mark only ever appears on a complete, checksum-verified install.
+				Files.writeString(extracted.resolve(VERIFIED_MARKER), selected.sha256());
 				// The model appears all at once, so a half-extracted folder is never mistaken for a ready one.
 				Files.move(extracted, modelDir, StandardCopyOption.ATOMIC_MOVE);
 			} finally {
@@ -1087,6 +1157,8 @@ public final class Main implements ClientModInitializer {
 		private boolean showConfigOnBoot = true;
 		/** The record key shares its key with another mod this tick, so holding it must not record. */
 		private boolean recordBlocked;
+		/** Recognition of the recording in progress; finished on release, cancelled when the recording is thrown away. */
+		private SpeechToText.Recognition recognition;
 
 		public VoiceController(Config config, MicrophoneCapture microphone, SpeechToText speechToText, ChatInjector chat) {
 			this.config = config;
@@ -1115,6 +1187,7 @@ public final class Main implements ClientModInitializer {
 				holdWasDown = false;
 				chat.clear();
 				microphone.close();
+				cancelRecognition();
 				if (client.player != null) microphone.warmUp();
 				drainClicks();
 				return;
@@ -1128,6 +1201,7 @@ public final class Main implements ClientModInitializer {
 					announcedSelection = -1;
 					hotCommand = -1;
 					microphone.discard();
+					cancelRecognition();
 					holdWasDown = false;
 					client.gui.hud.setOverlayMessage(Component.empty(), false);
 					client.gui.setScreen(new ConfigScreen(null, config));
@@ -1191,6 +1265,11 @@ public final class Main implements ClientModInitializer {
 			return recordBlocked;
 		}
 
+		private void cancelRecognition() {
+			if (recognition != null) recognition.cancel();
+			recognition = null;
+		}
+
 		private String selectedCommand() {
 			return hotCommand >= 0 && hotCommand < config.hotCommands.size() ? config.hotCommands.get(hotCommand) : "";
 		}
@@ -1207,11 +1286,14 @@ public final class Main implements ClientModInitializer {
 				drainClicks();
 				return;
 			}
-			if (microphone.start()) {
+			SpeechToText.Recognition started = speechToText.begin();
+			if (microphone.start(started)) {
+				recognition = started;
 				// A new recording supersedes any transcription still loading or running.
 				transcription++;
 				client.gui.hud.setOverlayMessage(Component.empty(), false);
 			} else {
+				started.cancel();
 				microphone.warmUp();
 				showStatus(client, Component.translatable("voiceinject.mic_not_ready"));
 			}
@@ -1275,13 +1357,16 @@ public final class Main implements ClientModInitializer {
 
 		private void finishSession(Minecraft client) {
 			CompletableFuture<MicrophoneCapture.AudioClip> captured = microphone.stop();
+			SpeechToText.Recognition finishing = recognition;
+			recognition = null;
 			int requestSession = session;
 			int requestTranscription = ++transcription;
 			awaitedTranscription = requestTranscription;
 			boolean preview = config.mode == RecordingMode.TAP;
 			String command = selectedCommand();
 			client.gui.hud.setOverlayMessage(Component.translatable("voiceinject.transcribing"), false);
-			captured.thenCompose(clip -> speechToText.transcribe(clip.pcm(), clip.sampleRate())).whenComplete((text, error) -> client.execute(() -> {
+			// stop() has joined the microphone thread, so every captured chunk is queued ahead of finish().
+			captured.thenCompose(clip -> finishing == null ? CompletableFuture.completedFuture(List.<String>of()) : finishing.finish()).whenComplete((text, error) -> client.execute(() -> {
 				if (requestSession != session || requestTranscription != transcription || client.player == null) return;
 				awaitedTranscription = -1;
 				drainClicks();
