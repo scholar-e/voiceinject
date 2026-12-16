@@ -58,6 +58,16 @@ final class HotCommands {
                 .mapToObj(i -> i == last ? forSpeech(commands.get(i), speech) : commands.get(i)).toList();
     }
 
+    /** Vanilla's spam counter: each message or command adds this, one comes off per tick. */
+    static final int SPAM_PER_MESSAGE = 20;
+    /** Highest peak we allow; vanilla kicks above 200, and this leaves room for two messages typed by hand. */
+    static final int SPAM_BUDGET = 200 - 2 * SPAM_PER_MESSAGE;
+
+    /** Whether a batch of count messages starting now, at the shortest spacing, stays within {@link #SPAM_BUDGET}. */
+    static boolean safeToSend(int spam, int count) {
+        return spam + SPAM_PER_MESSAGE + (count - 1) * (SPAM_PER_MESSAGE - MIN_SPACING_TICKS) <= SPAM_BUDGET;
+    }
+
     static int spacingTicks(RandomGenerator random) {
         return random.nextInt(MIN_SPACING_TICKS, MAX_SPACING_TICKS + 1);
     }
