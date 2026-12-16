@@ -1,6 +1,8 @@
 /*Todo:
 -Add toggle for either no model selected or turning off STT completely
--Remove system chat messages from predictive text suggestions - clogs chat box
+-Make text predictions wrap (the ones displayed outside of chat), and go on new lines for when there are multiple commands
+-Nameable "Profiles" for Hot Command saves, so user can toggle between different sets of 5 for different uses/servers.
+	Keybind will be optional, needs an in Hot Commands menu toggle.
 -Branch for 1.21.11
 */
 package com.voiceinject;
