@@ -1,36 +1,41 @@
 # VoiceInject
 
-A Minecraft Fabric mod that converts microphone input to text and sends it to chat.
+An open source Minecraft Fabric mod that converts microphone input to text and sends it to chat without interrupting actions. Especially useful for sending team messages on the fly.
 
-VoiceInject settings open automatically when Minecraft reaches its first screen after startup. The settings menu includes microphone selection and a **Configure keybinds** button. Press **O** in a world to reopen VoiceInject settings later and choose **Hold** or **Tap** mode. Settings are saved in `config/voiceinject.json`.
 
 - **Hold:** hold **V** to record and release it to recognize and send.
 - **Tap:** press **V** to start recording, then **V** to stop and preview. Press **B** to cycle through up to ten distinct predictions and a final **Discard message** option. Press **V** to confirm the selection; confirming Discard sends nothing.
+  
+  ![Sentence Prediction 10th option, perfectly transcribed coords to send](https://cdn.modrinth.com/data/cached_images/8bc29c54e01b20a42047051beacec9991cf5862f.webp)
 - A red microphone indicator appears while recording. Previewing does not open chat or capture movement/combat controls. Opening settings cancels the current recording or preview.
 
-On Linux, microphone capture uses PulseAudio/PipeWire and the selected source; other systems use Java Sound. The microphone opens when recording starts and closes when recording stops. Recordings are capped at 30 seconds.
 
-The settings menu offers three local recognition models and shows each one's download size, disk size, memory use, and download progress:
+VoiceInject settings open automatically when Minecraft reaches its first screen after startup. The settings menu includes microphone selection and a **Configure keybinds** button. Press **O** in a world to reopen VoiceInject settings later and choose **Hold** or **Tap** mode. Settings are saved in `config/voiceinject.json`.
 
-| Model | Download | Disk | Memory |
-|-------|----------|------|--------|
-| Small | 41 MB | 71 MB | about 160 MB |
-| **Lgraph** (default) | 131 MB | 214 MB | about 410 MB |
-| Full 0.22 | 1.9 GB | 636 MB | about 660 MB |
+The settings menu offers three local recognition models: **Small** (40 MB), **Lgraph** (128 MB), and **Full 0.22** (1.8 GB). Small remains the default because it is the lightest, fastest to download model. The selected model downloads on its first transcription and switches without restarting Minecraft. Full 0.22 can use substantially more memory. Tap predictions appear both above the hotbar and in system chat.
 
-Full 0.22 is unpacked without its `rescore` and `rnnlm` folders, which would raise its memory use to about 5 GB (7.4 GB peak). Each download is checked against a pinned SHA-256 before it is installed. A model downloads after you agree to it, switches without restarting Minecraft, and is unloaded from memory when you leave a world. Tap predictions appear both above the hotbar and in system chat.
-
-If another mod, such as a voice chat mod's push-to-talk, uses the same key as a VoiceInject action, VoiceInject ignores that key and says so until you rebind one of them in Controls.
-
-Build with Java 25: `bash gradlew build`.
 
 ## Hot commands
+![Hot Commands screen](https://cdn.modrinth.com/data/cached_images/e03b5b91dd62e406f107ab5140f6eb8db5502030.webp)
 
 Open **O → Hot commands** to save up to five hot commands. Click a slot to edit it in a multi-line box and press **Done**; leave a slot blank to remove it. On the list, **Save** applies changes, while **Cancel** or Escape discards edits.
 
 - **C** cycles through saved commands and **Normal chat**, without sending anything. Selection resets on disconnect or opening settings.
 - For voice messages, save `/msg Alex {text}`. Record as usual and the recognized words replace `{text}`. A command without `{text}`, such as `/msg Alex`, acts as a prefix when recording speech. Tap previews show the full command before confirmation.
 - Put each command on its own line to run up to ten commands of any kind from one hot command, for example `/msg Alex {text}` and `/msg Sam {text}` on two lines, or `/home` then `/msg Alex {text}`. One recording fills `{text}` in every line that has it; if none has it, the speech is appended to the last line. H sends every line in order. The first command goes out right away and each one after it waits a random 0.5 to 0.6 seconds, which keeps ten commands well under vanilla's spam kick. Nothing is sent if any one command would exceed 256 characters.
+- ![Sending copies of private messages to multiple users (6 messages to me)](https://cdn.modrinth.com/data/cached_images/6b701d8237de6e6ffd0ee5a80060f4ce68e5aa69.webp)
 - **H** sends the selected command exactly as saved, for shortcuts such as `/home`. Commands containing `{text}` require a voice recording instead. H is ignored during recording, transcription, or prediction review.
-- VoiceInject tracks vanilla's chat spam counter and refuses a send that could get you kicked, asking you to wait a few seconds instead.
 - Choose **Normal chat** with C to stop prefixing voice messages. Keybinds are configurable in Controls. Messages over 256 characters are rejected.
+
+
+
+## Contact Us (PLEASE)
+Shoot me a DM on Discord (ghost_of_the_north) or leave an Issue on our Gitbub! We would love some reviews, and especially to hear about any issues.
+
+## Human vs AI Usage
+Icons, messages, and logic are all human devised. AI was used for Fabric related syntax, and will be used to migrate across Minecraft versions. Speech to Text is not an "AI" technology.
+
+## Technical nonsense
+On Linux, microphone capture uses PulseAudio/PipeWire and the selected source; other systems use Java Sound. The microphone opens when recording starts and closes when recording stops. Recordings are capped at 30 seconds.
+
+Build with Java 25: `bash gradlew build`.
