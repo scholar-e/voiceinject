@@ -4,13 +4,13 @@ An open source Minecraft Fabric mod that converts microphone input to text and s
 
 
 - **Hold:** hold **V** to record and release it to recognize and send.
-- **Tap:** press **V** to start recording, then **V** to stop and preview. Press **B** to cycle through up to ten distinct predictions and a final **Discard message** option. Press **V** to confirm the selection; confirming Discard sends nothing.
+- **Tap:** press **V** to start recording, then **V** to stop and preview. Press **B** to cycle through up to ten distinct predictions and a final **Discard message** option. Press **V** to confirm the selection; confirming Discard sends nothing. Long predictions wrap above the hotbar, and each command of a multi-command hot command gets its own line.
   
   ![Sentence Prediction 10th option, perfectly transcribed coords to send](https://cdn.modrinth.com/data/cached_images/8bc29c54e01b20a42047051beacec9991cf5862f.webp)
 - A red microphone indicator appears while recording. Previewing does not open chat or capture movement/combat controls. Opening settings cancels the current recording or preview.
 
 
-VoiceInject settings open automatically when Minecraft reaches its first screen after startup. The settings menu includes microphone selection and a **Configure keybinds** button. Press **O** in a world to reopen VoiceInject settings later and choose **Hold** or **Tap** mode. Settings are saved in `config/voiceinject.json`.
+VoiceInject settings open automatically when Minecraft reaches its first screen after startup. The settings menu includes microphone selection and a **Configure keybinds** button. Press **O** in a world to reopen VoiceInject settings later and choose **Hold** or **Tap** mode. Turn **Voice input** off to use only hot commands: the voice keys then do nothing and no model is downloaded or kept in memory. Settings are saved in `config/voiceinject.json`.
 
 The settings menu offers three local recognition models: **Small** (40 MB), **Lgraph** (128 MB), and **Full 0.22** (1.8 GB). Small remains the default because it is the lightest, fastest to download model. The selected model downloads on its first transcription and switches without restarting Minecraft. Full 0.22 can use substantially more memory. Tap predictions appear both above the hotbar and in system chat.
 
@@ -18,7 +18,7 @@ The settings menu offers three local recognition models: **Small** (40 MB), **Lg
 ## Hot commands
 ![Hot Commands screen](https://cdn.modrinth.com/data/cached_images/e03b5b91dd62e406f107ab5140f6eb8db5502030.webp)
 
-Open **O → Hot commands** to save up to five hot commands. Click a slot to edit it in a multi-line box and press **Done**; leave a slot blank to remove it. On the list, **Save** applies changes, while **Cancel** or Escape discards edits.
+Open **O → Hot commands** to save up to five hot commands per profile. Profiles are named sets of hot commands, for example one per server: the top row switches profile, renames it, and adds or deletes profiles, and the profile shown when you press **Save** becomes the active one. An optional **Cycle hot command profile** key (unbound by default) switches profiles in game. Click a slot to edit it in a multi-line box and press **Done**; leave a slot blank to remove it. On the list, **Save** applies changes, while **Cancel** or Escape discards edits.
 
 - **C** cycles through saved commands and **Normal chat**, without sending anything. Selection resets on disconnect or opening settings.
 - For voice messages, save `/msg Alex {text}`. Record as usual and the recognized words replace `{text}`. A command without `{text}`, such as `/msg Alex`, acts as a prefix when recording speech. Tap previews show the full command before confirmation.
