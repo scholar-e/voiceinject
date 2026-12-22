@@ -1,10 +1,3 @@
-/*Todo:
--Add toggle for either no model selected or turning off STT completely
--Make text predictions wrap (the ones displayed outside of chat), and go on new lines for when there are multiple commands
--Nameable "Profiles" for Hot Command saves, so user can toggle between different sets of 5 for different uses/servers.
-	Keybind will be optional, needs an in Hot Commands menu toggle.
--Branch for 1.21.11
-*/
 package com.voiceinject;
 
 import java.io.ByteArrayOutputStream;
@@ -64,6 +57,7 @@ import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.options.controls.KeyBindsScreen;
 import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.MultiLineEditBox;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
@@ -114,6 +108,8 @@ public final class Main implements ClientModInitializer {
 				graphics.text(client.font, Component.translatable("voiceinject.recording"), 24, 13, 0xFFFFFFFF);
 			}
 		});
+		HudElementRegistry.addLast(Identifier.fromNamespaceAndPath(MOD_ID, "preview"),
+				(graphics, delta) -> controller.renderPreview(graphics, Minecraft.getInstance()));
 		LOGGER.info("Initialized (mode={})", config.mode);
 	}
 
@@ -128,8 +124,35 @@ public final class Main implements ClientModInitializer {
 	public static final class Config {
 		public RecordingMode mode = RecordingMode.HOLD;
 		public SpeechModel speechModel = SpeechModel.LGRAPH;
-		public List<String> hotCommands = List.of();
+		/** Off: no recording, no model download or memory; hot commands still work. */
+		public boolean speechEnabled = true;
+		/** Named sets of hot commands; never empty. */
+		public List<Profile> profiles = List.of(new Profile("Default", List.of()));
+		public int profile;
 		public String microphoneSource = "@DEFAULT_SOURCE@";
+
+		public record Profile(String name, List<String> commands) {}
+		static final int NAME_LENGTH = 32;
+
+		/** The hot commands of the active profile. */
+		public List<String> hotCommands() { return profiles.get(profile).commands(); }
+
+		/** Valid, non-blank commands from a JSON array, at most {@link HotCommands#LIMIT}. */
+		private static List<String> commands(JsonElement array) {
+			List<String> commands = new ArrayList<>();
+			if (array == null || !array.isJsonArray()) return commands;
+			for (JsonElement entry : array.getAsJsonArray()) {
+				if (!entry.isJsonPrimitive() || !entry.getAsJsonPrimitive().isString()) continue;
+				String value = entry.getAsString().trim();
+				if (!value.isEmpty() && HotCommands.valid(value) && commands.size() < HotCommands.LIMIT) commands.add(value);
+			}
+			return List.copyOf(commands);
+		}
+
+		static String profileName(String name, int index) {
+			String trimmed = name == null ? "" : name.trim();
+			return trimmed.isEmpty() ? "Profile " + (index + 1) : trimmed.substring(0, Math.min(NAME_LENGTH, trimmed.length()));
+		}
 		private static Path path() {
 			return FabricLoader.getInstance().getConfigDir().resolve("voiceinject.json");
 		}
@@ -143,15 +166,26 @@ public final class Main implements ClientModInitializer {
 					if (saved.has("microphoneSource") && saved.get("microphoneSource").isJsonPrimitive()) {
 						result.microphoneSource = saved.get("microphoneSource").getAsString();
 					}
-					List<String> commands = new ArrayList<>();
-					if (saved.has("hotCommands") && saved.get("hotCommands").isJsonArray()) {
-						for (JsonElement entry : saved.getAsJsonArray("hotCommands")) {
-							if (!entry.isJsonPrimitive() || !entry.getAsJsonPrimitive().isString()) continue;
-							String value = entry.getAsString().trim();
-							if (!value.isEmpty() && HotCommands.valid(value) && commands.size() < HotCommands.LIMIT) commands.add(value);
-						}
+					if (saved.has("speechEnabled") && saved.get("speechEnabled").isJsonPrimitive()) {
+						result.speechEnabled = saved.get("speechEnabled").getAsBoolean();
 					}
-					result.hotCommands = List.copyOf(commands);
+					List<Profile> profiles = new ArrayList<>();
+					if (saved.has("profiles") && saved.get("profiles").isJsonArray()) {
+						for (JsonElement entry : saved.getAsJsonArray("profiles")) {
+							if (!entry.isJsonObject()) continue;
+							JsonObject object = entry.getAsJsonObject();
+							JsonElement name = object.get("name");
+							profiles.add(new Profile(profileName(name != null && name.isJsonPrimitive() ? name.getAsString() : "", profiles.size()),
+									commands(object.get("commands"))));
+						}
+					} else {
+						// Settings from before profiles: their hot commands become the first profile.
+						profiles.add(new Profile("Default", commands(saved.get("hotCommands"))));
+					}
+					if (!profiles.isEmpty()) result.profiles = List.copyOf(profiles);
+					if (saved.has("profile") && saved.get("profile").isJsonPrimitive()) {
+						result.profile = Math.clamp(saved.get("profile").getAsInt(), 0, result.profiles.size() - 1);
+					}
 				} catch (Exception e) {
 					// The next save overwrites the file, so keep the unreadable one for the player to recover.
 					LOGGER.warn("Could not load voice settings; using defaults and keeping a copy in voiceinject.json.bak", e);
@@ -177,9 +211,18 @@ public final class Main implements ClientModInitializer {
 					saved.addProperty("mode", mode.name());
 					saved.addProperty("speechModel", speechModel.name());
 					saved.addProperty("microphoneSource", microphoneSource);
-					JsonArray commands = new JsonArray();
-					hotCommands.forEach(commands::add);
-					saved.add("hotCommands", commands);
+					saved.addProperty("speechEnabled", speechEnabled);
+					JsonArray profilesJson = new JsonArray();
+					for (Profile each : profiles) {
+						JsonObject object = new JsonObject();
+						object.addProperty("name", each.name());
+						JsonArray commands = new JsonArray();
+						each.commands().forEach(commands::add);
+						object.add("commands", commands);
+						profilesJson.add(object);
+					}
+					saved.add("profiles", profilesJson);
+					saved.addProperty("profile", profile);
 					Files.writeString(temporary, new GsonBuilder().setPrettyPrinting().create().toJson(saved) + "\n");
 					Files.move(temporary, path(), StandardCopyOption.REPLACE_EXISTING);
 				} finally { Files.deleteIfExists(temporary); }
@@ -207,11 +250,15 @@ public final class Main implements ClientModInitializer {
 			if (source.length() > 44) source = source.substring(0, 41) + "...";
 			return Component.translatable("voiceinject.microphone", source);
 		}
+		private Component speechLabel() {
+			return CommonComponents.optionStatus(Component.translatable("voiceinject.speech"), settings.speechEnabled);
+		}
 		private Component modelLabel() {
 			return Component.translatable("voiceinject.model", modelName(settings.speechModel));
 		}
 		/** Whether the selected model is installed, downloading (with progress), unpacking or failed; read every frame. */
 		private Component modelStatus() {
+			if (!settings.speechEnabled) return Component.translatable("voiceinject.speech.off").withColor(0xFFAAAAAA);
 			SpeechModel selected = settings.speechModel;
 			SpeechToText.Progress progress = controller.speechToText.progress(selected);
 			if (progress != null) {
@@ -232,7 +279,13 @@ public final class Main implements ClientModInitializer {
 				settings.mode = settings.mode == RecordingMode.HOLD ? RecordingMode.TAP : RecordingMode.HOLD;
 				saveFailed = !settings.save();
 				button.setMessage(modeLabel());
-			}).bounds(width / 2 - 100, height / 2 - 84, 200, 20).build());
+			}).bounds(width / 2 - 100, height / 2 - 84, 98, 20).build());
+			addRenderableWidget(Button.builder(speechLabel(), button -> {
+				settings.speechEnabled = !settings.speechEnabled;
+				if (!settings.speechEnabled) controller.speechToText.unload();
+				saveFailed = !settings.save();
+				button.setMessage(speechLabel());
+			}).bounds(width / 2 + 2, height / 2 - 84, 98, 20).build());
 			addRenderableWidget(Button.builder(modelLabel(), button -> {
 				// No download here: the consent screen asks when settings close or recording starts.
 				settings.speechModel = settings.speechModel.next();
@@ -321,46 +374,91 @@ public final class Main implements ClientModInitializer {
 	public static final class HotCommandScreen extends Screen {
 		private final Screen parent;
 		private final Config settings;
-		private final List<String> drafts = new ArrayList<>();
+		/** Every profile's name and slots, edited together: Save keeps all of them, Cancel none. */
+		private final List<String> names = new ArrayList<>();
+		private final List<List<String>> drafts = new ArrayList<>();
+		/** The profile shown, which becomes the active one on Save. */
+		private int current;
 		private Component error = Component.empty();
 		HotCommandScreen(Screen parent, Config settings) {
 			super(Component.translatable("voiceinject.hot.title"));
 			this.parent = parent;
 			this.settings = settings;
-			for (int i = 0; i < HotCommands.LIMIT; i++) drafts.add(i < settings.hotCommands.size() ? settings.hotCommands.get(i) : "");
+			for (Config.Profile profile : settings.profiles) addProfile(profile.name(), profile.commands());
+			current = settings.profile;
 		}
+		private void addProfile(String name, List<String> commands) {
+			List<String> slots = new ArrayList<>();
+			for (int i = 0; i < HotCommands.LIMIT; i++) slots.add(i < commands.size() ? commands.get(i) : "");
+			names.add(name);
+			drafts.add(slots);
+		}
+		private int top() { return Math.max(52, height / 2 - 74); }
 		@Override protected void init() {
 			int fieldWidth = Math.min(360, width - 32);
-			int top = Math.max(52, height / 2 - 62);
+			int left = (width - fieldWidth) / 2;
+			int top = top();
+			int wide = fieldWidth * 3 / 10, narrow = (fieldWidth - 2 * wide - 12) / 2;
+			addRenderableWidget(Button.builder(Component.translatable("voiceinject.profile", current + 1, names.size()), button -> {
+				current = (current + 1) % names.size();
+				rebuildWidgets();
+			}).bounds(left, top, wide, 20).build());
+			EditBox name = new EditBox(font, left + wide + 4, top, wide, 20, Component.translatable("voiceinject.profile.name"));
+			name.setMaxLength(Config.NAME_LENGTH);
+			name.setValue(names.get(current));
+			name.setResponder(value -> names.set(current, value));
+			addRenderableWidget(name);
+			addRenderableWidget(Button.builder(Component.translatable("voiceinject.profile.new"), button -> {
+				addProfile(Config.profileName("", names.size()), List.of());
+				current = names.size() - 1;
+				rebuildWidgets();
+			}).bounds(left + 2 * wide + 8, top, narrow, 20).build());
+			Button delete = addRenderableWidget(Button.builder(Component.translatable("voiceinject.profile.delete"), button -> {
+				names.remove(current);
+				drafts.remove(current);
+				current = Math.min(current, names.size() - 1);
+				rebuildWidgets();
+			}).bounds(left + 2 * wide + narrow + 12, top, narrow, 20).build());
+			delete.active = names.size() > 1;
 			for (int i = 0; i < HotCommands.LIMIT; i++) {
 				final int slot = i;
-				String draft = drafts.get(i);
+				String draft = drafts.get(current).get(i);
 				Component label = draft.isBlank()
 						? Component.translatable("voiceinject.hot.empty", i + 1)
 						: Component.literal(font.plainSubstrByWidth(HotCommands.display(draft), fieldWidth - 16));
 				addRenderableWidget(Button.builder(label, button -> minecraft.gui.setScreen(new HotCommandEditScreen(slot)))
-						.bounds((width - fieldWidth) / 2, top + i * 24, fieldWidth, 20).build());
+						.bounds(left, top + 24 + i * 24, fieldWidth, 20).build());
 			}
 			addRenderableWidget(Button.builder(Component.translatable("voiceinject.hot.save"), button -> {
-				List<String> values = drafts.stream().map(String::trim).filter(value -> !value.isEmpty()).toList();
-				if (values.stream().anyMatch(value -> !HotCommands.valid(value))) {
-					error = Component.translatable("voiceinject.hot.invalid");
-					return;
+				List<Config.Profile> profiles = new ArrayList<>();
+				for (int i = 0; i < names.size(); i++) {
+					List<String> values = drafts.get(i).stream().map(String::trim).filter(value -> !value.isEmpty()).toList();
+					if (values.stream().anyMatch(value -> !HotCommands.valid(value))) {
+						error = Component.translatable("voiceinject.hot.invalid");
+						return;
+					}
+					profiles.add(new Config.Profile(Config.profileName(names.get(i), i), values));
 				}
-				List<String> previous = settings.hotCommands;
-				settings.hotCommands = values;
+				List<Config.Profile> previous = settings.profiles;
+				int previousProfile = settings.profile;
+				settings.profiles = List.copyOf(profiles);
+				settings.profile = current;
 				if (settings.save()) onClose();
-				else { settings.hotCommands = previous; error = Component.translatable("voiceinject.settings.save_failed"); }
-			}).bounds(width / 2 - 104, top + 124, 100, 20).build());
+				else {
+					settings.profiles = previous;
+					settings.profile = previousProfile;
+					error = Component.translatable("voiceinject.settings.save_failed");
+				}
+			}).bounds(width / 2 - 104, top + 148, 100, 20).build());
 			addRenderableWidget(Button.builder(Component.translatable("gui.cancel"), button -> onClose())
-					.bounds(width / 2 + 4, top + 124, 100, 20).build());
+					.bounds(width / 2 + 4, top + 148, 100, 20).build());
 		}
 		@Override public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
 			super.extractRenderState(graphics, mouseX, mouseY, partialTick);
 			graphics.centeredText(font, title, width / 2, 8, 0xFFFFFFFF);
 			graphics.centeredText(font, Component.translatable("voiceinject.hot.help"), width / 2, 22, 0xFFCCCCCC);
 			graphics.centeredText(font, Component.translatable("voiceinject.hot.lines"), width / 2, 34, 0xFFCCCCCC);
-			graphics.centeredText(font, error, width / 2, Math.max(52, height / 2 - 62) + 148, 0xFFFF5555);
+			graphics.centeredText(font, error, width / 2, top() + 172, 0xFFFF5555);
 		}
 		@Override public void onClose() { minecraft.gui.setScreen(parent); }
 		@Override public boolean isPauseScreen() { return false; }
@@ -373,7 +471,7 @@ public final class Main implements ClientModInitializer {
 			HotCommandEditScreen(int slot) {
 				super(Component.translatable("voiceinject.hot.slot", slot + 1));
 				this.slot = slot;
-				this.draft = drafts.get(slot);
+				this.draft = drafts.get(current).get(slot);
 			}
 			@Override protected void init() {
 				int fieldWidth = Math.min(360, width - 32);
@@ -394,7 +492,7 @@ public final class Main implements ClientModInitializer {
 						error = Component.translatable("voiceinject.hot.invalid");
 						return;
 					}
-					drafts.set(slot, draft.trim());
+					drafts.get(current).set(slot, draft.trim());
 					onClose();
 				}).bounds(width / 2 - 104, top + boxHeight + 8, 100, 20).build());
 				addRenderableWidget(Button.builder(Component.translatable("gui.cancel"), button -> onClose())
@@ -419,6 +517,7 @@ public final class Main implements ClientModInitializer {
 		public static KeyMapping cycleAlternative;
 		public static KeyMapping cycleHotCommand;
 		public static KeyMapping sendHotCommand;
+		public static KeyMapping cycleProfile;
 
 		private Keybinds() {
 		}
@@ -438,6 +537,9 @@ public final class Main implements ClientModInitializer {
 					InputConstants.Type.KEYSYM, InputConstants.KEY_C, category));
 			sendHotCommand = KeyMappingHelper.registerKeyMapping(new KeyMapping("key.voiceinject.send_hot_command",
 					InputConstants.Type.KEYSYM, InputConstants.KEY_H, category));
+			// Unbound by default: most players switch profiles in the Hot commands menu.
+			cycleProfile = KeyMappingHelper.registerKeyMapping(new KeyMapping("key.voiceinject.cycle_profile",
+					InputConstants.Type.KEYSYM, InputConstants.UNKNOWN.getValue(), category));
 
 			record = KeyMappingHelper.registerKeyMapping(new KeyMapping(
 					"key.voiceinject.record",
@@ -1213,9 +1315,18 @@ public final class Main implements ClientModInitializer {
 			if (microphone.hasCompletedRecording()) { finishSession(client); return; }
 			while (Keybinds.cycleHotCommand.consumeClick()) {
 				if (client.gui.screen() == null) {
-					hotCommand = HotCommands.next(hotCommand, config.hotCommands);
+					hotCommand = HotCommands.next(hotCommand, config.hotCommands());
 					client.gui.hud.setOverlayMessage(Component.translatable("voiceinject.hot.selected",
 							hotCommand < 0 ? Component.translatable("voiceinject.hot.normal") : Component.literal(HotCommands.display(selectedCommand()))), false);
+				}
+			}
+			while (Keybinds.cycleProfile.consumeClick()) {
+				if (client.gui.screen() == null) {
+					config.profile = (config.profile + 1) % config.profiles.size();
+					hotCommand = -1;
+					config.save();
+					client.gui.hud.setOverlayMessage(Component.translatable("voiceinject.profile.selected",
+							config.profiles.get(config.profile).name()), false);
 				}
 			}
 			while (Keybinds.sendHotCommand.consumeClick()) {
@@ -1251,7 +1362,7 @@ public final class Main implements ClientModInitializer {
 		 */
 		private static boolean ignoreConflictingKeys(Minecraft client) {
 			boolean recordBlocked = false;
-			for (KeyMapping key : new KeyMapping[] {Keybinds.record, Keybinds.cycleAlternative, Keybinds.cycleHotCommand, Keybinds.sendHotCommand}) {
+			for (KeyMapping key : new KeyMapping[] {Keybinds.record, Keybinds.cycleAlternative, Keybinds.cycleHotCommand, Keybinds.sendHotCommand, Keybinds.cycleProfile}) {
 				KeyMapping other = Keybinds.modConflict(client, key);
 				if (other == null) continue;
 				recordBlocked |= key == Keybinds.record;
@@ -1271,17 +1382,22 @@ public final class Main implements ClientModInitializer {
 		}
 
 		private String selectedCommand() {
-			return hotCommand >= 0 && hotCommand < config.hotCommands.size() ? config.hotCommands.get(hotCommand) : "";
+			return hotCommand >= 0 && hotCommand < config.hotCommands().size() ? config.hotCommands().get(hotCommand) : "";
 		}
 
 		/** Opens the download consent screen if the selected model is missing; returns whether it did. */
 		boolean offerDownload(Minecraft client, Screen accepted, Screen declined) {
-			if (!speechToText.needsConsent(config.speechModel)) return false;
+			if (!config.speechEnabled || !speechToText.needsConsent(config.speechModel)) return false;
 			client.gui.setScreen(new ModelConsentScreen(accepted, declined, config.speechModel, speechToText));
 			return true;
 		}
 
 		private void startRecording(Minecraft client) {
+			if (!config.speechEnabled) {
+				client.gui.hud.setOverlayMessage(Component.translatable("voiceinject.speech.disabled", Keybinds.openConfig.getTranslatedKeyMessage()), false);
+				drainClicks();
+				return;
+			}
 			if (offerDownload(client, null, null)) {
 				drainClicks();
 				return;
@@ -1334,24 +1450,38 @@ public final class Main implements ClientModInitializer {
 			}
 		}
 
-		private void showPreview(Minecraft client) {
-			if (selected < pending.size() && HotCommands.forSpeechAll(selectedCommand(), pending.get(selected)).stream()
-					.anyMatch(message -> message.trim().length() > 256)) {
-				client.gui.hud.setOverlayMessage(Component.translatable("voiceinject.hot.preview_too_long"), false);
-				return;
+		/** The prediction being reviewed, one command per line, or null when there is none. */
+		Component preview() {
+			if (pending.isEmpty()) return null;
+			List<String> messages = selected < pending.size() ? HotCommands.forSpeechAll(selectedCommand(), pending.get(selected)) : List.of();
+			if (messages.stream().anyMatch(message -> message.trim().length() > 256)) {
+				return Component.translatable("voiceinject.hot.preview_too_long");
 			}
-			Component option = selected == pending.size()
-					? Component.translatable("voiceinject.discard")
-					: Component.literal(String.join(" | ", HotCommands.forSpeechAll(selectedCommand(), pending.get(selected))));
-			Component preview = Component.translatable("voiceinject.preview",
+			Component option = messages.isEmpty() ? Component.translatable("voiceinject.discard") : Component.literal(String.join("\n", messages));
+			return Component.translatable("voiceinject.preview",
 					selected + 1, pending.size() + 1,
 					option,
 					Keybinds.cycleAlternative.getTranslatedKeyMessage(),
 					Keybinds.record.getTranslatedKeyMessage());
-			client.gui.hud.setOverlayMessage(preview, false);
+		}
+
+		/** The HUD draws the preview itself; this only repeats a newly selected prediction in chat. */
+		private void showPreview(Minecraft client) {
 			if (announcedSelection != selected) {
 				announcedSelection = selected;
-				client.player.sendSystemMessage(preview);
+				client.player.sendSystemMessage(preview());
+			}
+		}
+
+		/** Draws the preview wrapped to the screen, its last line just above the action bar. */
+		void renderPreview(GuiGraphicsExtractor graphics, Minecraft client) {
+			Component preview = preview();
+			if (preview == null || client.player == null || client.gui.hud.isHidden()) return;
+			List<net.minecraft.util.FormattedCharSequence> lines = client.font.split(preview, Math.max(100, graphics.guiWidth() - 40));
+			int y = graphics.guiHeight() - 76 - lines.size() * (client.font.lineHeight + 1);
+			for (net.minecraft.util.FormattedCharSequence line : lines) {
+				graphics.centeredText(client.font, line, graphics.guiWidth() / 2, y, 0xFFFFFFFF);
+				y += client.font.lineHeight + 1;
 			}
 		}
 
@@ -1393,6 +1523,7 @@ public final class Main implements ClientModInitializer {
 					pending = text;
 					selected = 0;
 					announcedSelection = -1;
+					client.gui.hud.setOverlayMessage(Component.empty(), false);
 					showPreview(client);
 				} else {
 					chat.sendAll(client, HotCommands.forSpeechAll(command, text.get(0)));
@@ -1409,6 +1540,7 @@ public final class Main implements ClientModInitializer {
 		private static void drainClicks() {
 			while (Keybinds.cycleHotCommand.consumeClick()) {}
 			while (Keybinds.sendHotCommand.consumeClick()) {}
+			while (Keybinds.cycleProfile.consumeClick()) {}
 			while (Keybinds.cycleAlternative.consumeClick()) {
 			}
 			while (Keybinds.record.consumeClick()) {
