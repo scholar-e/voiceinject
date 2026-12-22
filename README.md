@@ -38,4 +38,4 @@ Icons, messages, and logic are all human devised. AI was used for Fabric related
 ## Technical nonsense
 On Linux, microphone capture uses PulseAudio/PipeWire and the selected source; other systems use Java Sound. The microphone opens when recording starts and closes when recording stops. Recordings are capped at 30 seconds.
 
-Build with Java 25: `bash gradlew build`.
+Build with Java 21 or newer: `bash gradlew build`. This branch targets Minecraft 1.21.11; `main` targets 26.2.

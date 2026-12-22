@@ -1,5 +1,5 @@
 plugins {
-	 id 'net.fabricmc.fabric-loom' version "${loom_version}"
+	 id 'fabric-loom' version "${loom_version}"
 }
 
 version = project.version
@@ -15,8 +15,9 @@ repositories {
 
 dependencies {
 	minecraft "com.mojang:minecraft:${project.minecraft_version}"
-	implementation "net.fabricmc:fabric-loader:${project.loader_version}"
-	implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
+	mappings loom.officialMojangMappings()
+	modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
+	modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
 	implementation "org.slf4j:slf4j-api:2.0.16"
 	include(implementation("com.alphacephei:vosk:0.3.45"))
 	include(implementation("net.java.dev.jna:jna:5.17.0"))
@@ -44,13 +45,13 @@ processResources {
 }
 
 tasks.withType(JavaCompile).configureEach {
-	it.options.release = 25
+	it.options.release = 21
 }
 
 java {
 	withSourcesJar()
-	sourceCompatibility = JavaVersion.VERSION_25
-	targetCompatibility = JavaVersion.VERSION_25
+	sourceCompatibility = JavaVersion.VERSION_21
+	targetCompatibility = JavaVersion.VERSION_21
 }
 
 // Dependency-free checks for logic that does not require a running Minecraft client.

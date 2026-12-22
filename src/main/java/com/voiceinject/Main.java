@@ -51,7 +51,7 @@ import com.mojang.blaze3d.platform.InputConstants;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
-import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
+import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.fabricmc.loader.api.FabricLoader;
 
 import net.minecraft.client.gui.screens.Screen;
@@ -59,7 +59,7 @@ import net.minecraft.client.gui.screens.options.controls.KeyBindsScreen;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.MultiLineEditBox;
-import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.GuiGraphics;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
@@ -96,7 +96,7 @@ public final class Main implements ClientModInitializer {
 		ClientLifecycleEvents.CLIENT_STOPPING.register(client -> controller.microphone.close());
 		HudElementRegistry.addLast(Identifier.fromNamespaceAndPath(MOD_ID, "recording"), (graphics, delta) -> {
 			Minecraft client = Minecraft.getInstance();
-			if (client.player != null && controller.microphone.isRecording() && !client.gui.hud.isHidden()) {
+			if (client.player != null && controller.microphone.isRecording() && !client.options.hideGui) {
 				// A small microphone silhouette, drawn without a texture dependency.
 				graphics.fill(8, 8, 20, 26, 0xAA000000);
 				graphics.fill(12, 10, 16, 18, 0xFFFF4545);
@@ -105,7 +105,7 @@ public final class Main implements ClientModInitializer {
 				graphics.fill(11, 20, 17, 21, 0xFFFFFFFF);
 				graphics.fill(13, 21, 15, 24, 0xFFFFFFFF);
 				graphics.fill(11, 24, 17, 25, 0xFFFFFFFF);
-				graphics.text(client.font, Component.translatable("voiceinject.recording"), 24, 13, 0xFFFFFFFF);
+				graphics.drawString(client.font, Component.translatable("voiceinject.recording"), 24, 13, 0xFFFFFFFF);
 			}
 		});
 		HudElementRegistry.addLast(Identifier.fromNamespaceAndPath(MOD_ID, "preview"),
@@ -299,27 +299,27 @@ public final class Main implements ClientModInitializer {
 				button.setMessage(microphoneLabel());
 			}).bounds(width / 2 - 100, height / 2 - 12, 200, 20).build());
 			addRenderableWidget(Button.builder(Component.translatable("voiceinject.keybinds"), button ->
-					minecraft.gui.setScreen(new KeyBindsScreen(this, minecraft.options)))
+					minecraft.setScreen(new KeyBindsScreen(this, minecraft.options)))
 					.bounds(width / 2 - 100, height / 2 + 12, 98, 20).build());
 			addRenderableWidget(Button.builder(Component.translatable("voiceinject.hot.title"), button ->
-					minecraft.gui.setScreen(new HotCommandScreen(this, settings)))
+					minecraft.setScreen(new HotCommandScreen(this, settings)))
 					.bounds(width / 2 + 2, height / 2 + 12, 98, 20).build());
 			addRenderableWidget(Button.builder(Component.translatable("gui.done"), button -> onClose())
 					.bounds(width / 2 - 100, height / 2 + 58, 200, 20).build());
 		}
-		@Override public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
-			super.extractRenderState(graphics, mouseX, mouseY, partialTick);
-			graphics.centeredText(font, title, width / 2, height / 2 - 100, 0xFFFFFFFF);
+		@Override public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
+			super.render(graphics, mouseX, mouseY, partialTick);
+			graphics.drawCenteredString(font, title, width / 2, height / 2 - 100, 0xFFFFFFFF);
 			SpeechModel selected = settings.speechModel;
-			graphics.centeredText(font, Component.translatable("voiceinject.model.sizes", selected.downloadSize(), selected.installedSize(), selected.memorySize()),
+			graphics.drawCenteredString(font, Component.translatable("voiceinject.model.sizes", selected.downloadSize(), selected.installedSize(), selected.memorySize()),
 					width / 2, height / 2 - 36, 0xFFCCCCCC);
-			graphics.centeredText(font, modelStatus(), width / 2, height / 2 - 25, 0xFFFFFFFF);
-			graphics.centeredText(font, Component.translatable("voiceinject.settings.help"), width / 2, height / 2 + 40, 0xFFCCCCCC);
-			if (saveFailed) graphics.centeredText(font, Component.translatable("voiceinject.settings.save_failed"), width / 2, height / 2 + 82, 0xFFFF5555);
+			graphics.drawCenteredString(font, modelStatus(), width / 2, height / 2 - 25, 0xFFFFFFFF);
+			graphics.drawCenteredString(font, Component.translatable("voiceinject.settings.help"), width / 2, height / 2 + 40, 0xFFCCCCCC);
+			if (saveFailed) graphics.drawCenteredString(font, Component.translatable("voiceinject.settings.save_failed"), width / 2, height / 2 + 82, 0xFFFF5555);
 		}
 		@Override public void onClose() {
 			// After Okay the player returns here to watch the download; No leaves settings.
-			if (!controller.offerDownload(minecraft, this, parent)) minecraft.gui.setScreen(parent);
+			if (!controller.offerDownload(minecraft, this, parent)) minecraft.setScreen(parent);
 		}
 		@Override public boolean isPauseScreen() { return false; }
 	}
@@ -345,22 +345,22 @@ public final class Main implements ClientModInitializer {
 		private void answer(boolean consent) {
 			if (consent) speechToText.prepare(model);
 			Screen next = consent ? accepted : declined;
-			minecraft.gui.setScreen(next);
+			minecraft.setScreen(next);
 			if (next == null && minecraft.player != null) {
 				VoiceController.showStatus(minecraft, consent
 						? Component.translatable("voiceinject.model_downloading", modelName(model), model.downloadSize())
 						: Component.translatable("voiceinject.consent.declined"));
 			}
 		}
-		@Override public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
-			super.extractRenderState(graphics, mouseX, mouseY, partialTick);
+		@Override public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
+			super.render(graphics, mouseX, mouseY, partialTick);
 			String key = "voiceinject.model." + model.name().toLowerCase(java.util.Locale.ROOT);
-			graphics.centeredText(font, title, width / 2, height / 2 - 66, 0xFFFFFFFF);
-			graphics.centeredText(font, Component.translatable("voiceinject.consent.size", modelName(model), model.downloadSize(), model.installedSize(), model.memorySize()),
+			graphics.drawCenteredString(font, title, width / 2, height / 2 - 66, 0xFFFFFFFF);
+			graphics.drawCenteredString(font, Component.translatable("voiceinject.consent.size", modelName(model), model.downloadSize(), model.installedSize(), model.memorySize()),
 					width / 2, height / 2 - 44, 0xFFFFFFFF);
-			graphics.centeredText(font, Component.translatable(key + ".pros"), width / 2, height / 2 - 26, 0xFF80FF80);
-			graphics.centeredText(font, Component.translatable(key + ".cons"), width / 2, height / 2 - 14, 0xFFFF9090);
-			graphics.centeredText(font, Component.translatable("voiceinject.consent.source"), width / 2, height / 2 + 6, 0xFFCCCCCC);
+			graphics.drawCenteredString(font, Component.translatable(key + ".pros"), width / 2, height / 2 - 26, 0xFF80FF80);
+			graphics.drawCenteredString(font, Component.translatable(key + ".cons"), width / 2, height / 2 - 14, 0xFFFF9090);
+			graphics.drawCenteredString(font, Component.translatable("voiceinject.consent.source"), width / 2, height / 2 + 6, 0xFFCCCCCC);
 		}
 		/** Escape counts as No. */
 		@Override public void onClose() { answer(false); }
@@ -426,7 +426,7 @@ public final class Main implements ClientModInitializer {
 				Component label = draft.isBlank()
 						? Component.translatable("voiceinject.hot.empty", i + 1)
 						: Component.literal(font.plainSubstrByWidth(HotCommands.display(draft), fieldWidth - 16));
-				addRenderableWidget(Button.builder(label, button -> minecraft.gui.setScreen(new HotCommandEditScreen(slot)))
+				addRenderableWidget(Button.builder(label, button -> minecraft.setScreen(new HotCommandEditScreen(slot)))
 						.bounds(left, top + 24 + i * 24, fieldWidth, 20).build());
 			}
 			addRenderableWidget(Button.builder(Component.translatable("voiceinject.hot.save"), button -> {
@@ -453,14 +453,14 @@ public final class Main implements ClientModInitializer {
 			addRenderableWidget(Button.builder(Component.translatable("gui.cancel"), button -> onClose())
 					.bounds(width / 2 + 4, top + 148, 100, 20).build());
 		}
-		@Override public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
-			super.extractRenderState(graphics, mouseX, mouseY, partialTick);
-			graphics.centeredText(font, title, width / 2, 8, 0xFFFFFFFF);
-			graphics.centeredText(font, Component.translatable("voiceinject.hot.help"), width / 2, 22, 0xFFCCCCCC);
-			graphics.centeredText(font, Component.translatable("voiceinject.hot.lines"), width / 2, 34, 0xFFCCCCCC);
-			graphics.centeredText(font, error, width / 2, top() + 172, 0xFFFF5555);
+		@Override public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
+			super.render(graphics, mouseX, mouseY, partialTick);
+			graphics.drawCenteredString(font, title, width / 2, 8, 0xFFFFFFFF);
+			graphics.drawCenteredString(font, Component.translatable("voiceinject.hot.help"), width / 2, 22, 0xFFCCCCCC);
+			graphics.drawCenteredString(font, Component.translatable("voiceinject.hot.lines"), width / 2, 34, 0xFFCCCCCC);
+			graphics.drawCenteredString(font, error, width / 2, top() + 172, 0xFFFF5555);
 		}
-		@Override public void onClose() { minecraft.gui.setScreen(parent); }
+		@Override public void onClose() { minecraft.setScreen(parent); }
 		@Override public boolean isPauseScreen() { return false; }
 
 		/** Edits one slot in a multi-line box: each line is one command. Done keeps the edit; Cancel or Escape drops it. */
@@ -498,14 +498,14 @@ public final class Main implements ClientModInitializer {
 				addRenderableWidget(Button.builder(Component.translatable("gui.cancel"), button -> onClose())
 						.bounds(width / 2 + 4, top + boxHeight + 8, 100, 20).build());
 			}
-			@Override public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
-				super.extractRenderState(graphics, mouseX, mouseY, partialTick);
-				graphics.centeredText(font, title, width / 2, 8, 0xFFFFFFFF);
-				graphics.centeredText(font, Component.translatable("voiceinject.hot.help"), width / 2, 22, 0xFFCCCCCC);
-				graphics.centeredText(font, Component.translatable("voiceinject.hot.lines"), width / 2, 34, 0xFFCCCCCC);
-				graphics.centeredText(font, error, width / 2, 52 + Math.min(100, Math.max(40, height - 130)) + 34, 0xFFFF5555);
+			@Override public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
+				super.render(graphics, mouseX, mouseY, partialTick);
+				graphics.drawCenteredString(font, title, width / 2, 8, 0xFFFFFFFF);
+				graphics.drawCenteredString(font, Component.translatable("voiceinject.hot.help"), width / 2, 22, 0xFFCCCCCC);
+				graphics.drawCenteredString(font, Component.translatable("voiceinject.hot.lines"), width / 2, 34, 0xFFCCCCCC);
+				graphics.drawCenteredString(font, error, width / 2, 52 + Math.min(100, Math.max(40, height - 130)) + 34, 0xFFFF5555);
 			}
-			@Override public void onClose() { minecraft.gui.setScreen(HotCommandScreen.this); }
+			@Override public void onClose() { minecraft.setScreen(HotCommandScreen.this); }
 			@Override public boolean isPauseScreen() { return false; }
 		}
 	}
@@ -533,29 +533,29 @@ public final class Main implements ClientModInitializer {
 
 		public static void register() {
 			category = KeyMapping.Category.register(Identifier.fromNamespaceAndPath(MOD_ID, "voice"));
-			cycleHotCommand = KeyMappingHelper.registerKeyMapping(new KeyMapping("key.voiceinject.cycle_hot_command",
+			cycleHotCommand = KeyBindingHelper.registerKeyBinding(new KeyMapping("key.voiceinject.cycle_hot_command",
 					InputConstants.Type.KEYSYM, InputConstants.KEY_C, category));
-			sendHotCommand = KeyMappingHelper.registerKeyMapping(new KeyMapping("key.voiceinject.send_hot_command",
+			sendHotCommand = KeyBindingHelper.registerKeyBinding(new KeyMapping("key.voiceinject.send_hot_command",
 					InputConstants.Type.KEYSYM, InputConstants.KEY_H, category));
 			// Unbound by default: most players switch profiles in the Hot commands menu.
-			cycleProfile = KeyMappingHelper.registerKeyMapping(new KeyMapping("key.voiceinject.cycle_profile",
+			cycleProfile = KeyBindingHelper.registerKeyBinding(new KeyMapping("key.voiceinject.cycle_profile",
 					InputConstants.Type.KEYSYM, InputConstants.UNKNOWN.getValue(), category));
 
-			record = KeyMappingHelper.registerKeyMapping(new KeyMapping(
+			record = KeyBindingHelper.registerKeyBinding(new KeyMapping(
 					"key.voiceinject.record",
 					InputConstants.Type.KEYSYM,
 					InputConstants.KEY_V,
 					category
 			));
 
-			cycleAlternative = KeyMappingHelper.registerKeyMapping(new KeyMapping(
+			cycleAlternative = KeyBindingHelper.registerKeyBinding(new KeyMapping(
 					"key.voiceinject.cycle_alternative",
 					InputConstants.Type.KEYSYM,
 					InputConstants.KEY_B,
 					category
 			));
 
-			openConfig = KeyMappingHelper.registerKeyMapping(new KeyMapping(
+			openConfig = KeyBindingHelper.registerKeyBinding(new KeyMapping(
 					"key.voiceinject.open_config",
 					InputConstants.Type.KEYSYM,
 					InputConstants.KEY_O,
@@ -1185,7 +1185,7 @@ public final class Main implements ClientModInitializer {
 			}
 
 			if (message.length() > 256) {
-				client.gui.hud.setOverlayMessage(Component.translatable("voiceinject.hot.too_long"), false);
+				client.gui.setOverlayMessage(Component.translatable("voiceinject.hot.too_long"), false);
 				return false;
 			}
 			spam += HotCommands.SPAM_PER_MESSAGE;
@@ -1207,12 +1207,12 @@ public final class Main implements ClientModInitializer {
 				String message = text == null ? "" : text.trim();
 				if (message.isEmpty()) return false;
 				if (message.length() > 256) {
-					client.gui.hud.setOverlayMessage(Component.translatable("voiceinject.hot.too_long"), false);
+					client.gui.setOverlayMessage(Component.translatable("voiceinject.hot.too_long"), false);
 					return false;
 				}
 			}
 			if (!HotCommands.safeToSend(spam, messages.size())) {
-				client.gui.hud.setOverlayMessage(Component.translatable("voiceinject.slow_down"), false);
+				client.gui.setOverlayMessage(Component.translatable("voiceinject.slow_down"), false);
 				return false;
 			}
 			queued.clear();
@@ -1270,10 +1270,10 @@ public final class Main implements ClientModInitializer {
 		}
 
 		public void tick(Minecraft client) {
-			if (showConfigOnBoot && client.gui.overlay() == null && client.gui.screen() != null) {
+			if (showConfigOnBoot && client.getOverlay() == null && client.screen != null) {
 				showConfigOnBoot = false;
-				Screen parent = client.gui.screen();
-				client.gui.setScreen(new ConfigScreen(parent, config));
+				Screen parent = client.screen;
+				client.setScreen(new ConfigScreen(parent, config));
 				drainClicks();
 				return;
 			}
@@ -1296,7 +1296,7 @@ public final class Main implements ClientModInitializer {
 			}
 			chat.tick(client);
 			while (Keybinds.openConfig.consumeClick()) {
-				if (client.gui.screen() == null) {
+				if (client.screen == null) {
 					session++;
 					transcription++;
 					pending = List.of();
@@ -1305,8 +1305,8 @@ public final class Main implements ClientModInitializer {
 					microphone.discard();
 					cancelRecognition();
 					holdWasDown = false;
-					client.gui.hud.setOverlayMessage(Component.empty(), false);
-					client.gui.setScreen(new ConfigScreen(null, config));
+					client.gui.setOverlayMessage(Component.empty(), false);
+					client.setScreen(new ConfigScreen(null, config));
 					drainClicks();
 					return;
 				}
@@ -1314,28 +1314,28 @@ public final class Main implements ClientModInitializer {
 			recordBlocked = ignoreConflictingKeys(client);
 			if (microphone.hasCompletedRecording()) { finishSession(client); return; }
 			while (Keybinds.cycleHotCommand.consumeClick()) {
-				if (client.gui.screen() == null) {
+				if (client.screen == null) {
 					hotCommand = HotCommands.next(hotCommand, config.hotCommands());
-					client.gui.hud.setOverlayMessage(Component.translatable("voiceinject.hot.selected",
+					client.gui.setOverlayMessage(Component.translatable("voiceinject.hot.selected",
 							hotCommand < 0 ? Component.translatable("voiceinject.hot.normal") : Component.literal(HotCommands.display(selectedCommand()))), false);
 				}
 			}
 			while (Keybinds.cycleProfile.consumeClick()) {
-				if (client.gui.screen() == null) {
+				if (client.screen == null) {
 					config.profile = (config.profile + 1) % config.profiles.size();
 					hotCommand = -1;
 					config.save();
-					client.gui.hud.setOverlayMessage(Component.translatable("voiceinject.profile.selected",
+					client.gui.setOverlayMessage(Component.translatable("voiceinject.profile.selected",
 							config.profiles.get(config.profile).name()), false);
 				}
 			}
 			while (Keybinds.sendHotCommand.consumeClick()) {
-				if (client.gui.screen() == null && !microphone.isRecording() && pending.isEmpty() && hotCommand >= 0
+				if (client.screen == null && !microphone.isRecording() && pending.isEmpty() && hotCommand >= 0
 						&& awaitedTranscription != transcription) {
 					if (selectedCommand().contains("{text}")) {
-						client.gui.hud.setOverlayMessage(Component.translatable("voiceinject.hot.record"), false);
+						client.gui.setOverlayMessage(Component.translatable("voiceinject.hot.record"), false);
 					} else {
-						if (chat.sendAll(client, HotCommands.split(selectedCommand()))) client.gui.hud.setOverlayMessage(Component.translatable("voiceinject.hot.sent"), false);
+						if (chat.sendAll(client, HotCommands.split(selectedCommand()))) client.gui.setOverlayMessage(Component.translatable("voiceinject.hot.sent"), false);
 					}
 					while (Keybinds.sendHotCommand.consumeClick()) {}
 					break;
@@ -1343,7 +1343,7 @@ public final class Main implements ClientModInitializer {
 			}
 
 			while (Keybinds.cycleAlternative.consumeClick()) {
-				if (!pending.isEmpty() && client.gui.screen() == null) {
+				if (!pending.isEmpty() && client.screen == null) {
 					selected = (selected + 1) % (pending.size() + 1);
 				}
 			}
@@ -1368,8 +1368,8 @@ public final class Main implements ClientModInitializer {
 				recordBlocked |= key == Keybinds.record;
 				boolean pressed = false;
 				while (key.consumeClick()) pressed = true;
-				if (pressed && client.gui.screen() == null) {
-					client.gui.hud.setOverlayMessage(Component.translatable("voiceinject.key_conflict",
+				if (pressed && client.screen == null) {
+					client.gui.setOverlayMessage(Component.translatable("voiceinject.key_conflict",
 							key.getTranslatedKeyMessage(), Component.translatable(other.getName())), false);
 				}
 			}
@@ -1388,13 +1388,13 @@ public final class Main implements ClientModInitializer {
 		/** Opens the download consent screen if the selected model is missing; returns whether it did. */
 		boolean offerDownload(Minecraft client, Screen accepted, Screen declined) {
 			if (!config.speechEnabled || !speechToText.needsConsent(config.speechModel)) return false;
-			client.gui.setScreen(new ModelConsentScreen(accepted, declined, config.speechModel, speechToText));
+			client.setScreen(new ModelConsentScreen(accepted, declined, config.speechModel, speechToText));
 			return true;
 		}
 
 		private void startRecording(Minecraft client) {
 			if (!config.speechEnabled) {
-				client.gui.hud.setOverlayMessage(Component.translatable("voiceinject.speech.disabled", Keybinds.openConfig.getTranslatedKeyMessage()), false);
+				client.gui.setOverlayMessage(Component.translatable("voiceinject.speech.disabled", Keybinds.openConfig.getTranslatedKeyMessage()), false);
 				drainClicks();
 				return;
 			}
@@ -1407,7 +1407,7 @@ public final class Main implements ClientModInitializer {
 				recognition = started;
 				// A new recording supersedes any transcription still loading or running.
 				transcription++;
-				client.gui.hud.setOverlayMessage(Component.empty(), false);
+				client.gui.setOverlayMessage(Component.empty(), false);
 			} else {
 				started.cancel();
 				microphone.warmUp();
@@ -1416,7 +1416,7 @@ public final class Main implements ClientModInitializer {
 		}
 
 		private void tickHold(Minecraft client) {
-			boolean down = Keybinds.record.isDown() && client.gui.screen() == null && !recordBlocked;
+			boolean down = Keybinds.record.isDown() && client.screen == null && !recordBlocked;
 			if (down && !holdWasDown) {
 				startRecording(client);
 			} else if (!down && holdWasDown && microphone.isRecording()) {
@@ -1427,7 +1427,7 @@ public final class Main implements ClientModInitializer {
 
 		private void tickTap(Minecraft client) {
 			while (Keybinds.record.consumeClick()) {
-				if (client.gui.screen() != null) {
+				if (client.screen != null) {
 					continue;
 				}
 				if (!pending.isEmpty()) {
@@ -1437,7 +1437,7 @@ public final class Main implements ClientModInitializer {
 					}
 					pending = List.of();
 					announcedSelection = -1;
-					client.gui.hud.setOverlayMessage(Component.empty(), false);
+					client.gui.setOverlayMessage(Component.empty(), false);
 					drainClicks();
 					return;
 				} else if (microphone.isRecording()) {
@@ -1469,18 +1469,18 @@ public final class Main implements ClientModInitializer {
 		private void showPreview(Minecraft client) {
 			if (announcedSelection != selected) {
 				announcedSelection = selected;
-				client.player.sendSystemMessage(preview());
+				client.player.displayClientMessage(preview(), false);
 			}
 		}
 
 		/** Draws the preview wrapped to the screen, its last line just above the action bar. */
-		void renderPreview(GuiGraphicsExtractor graphics, Minecraft client) {
+		void renderPreview(GuiGraphics graphics, Minecraft client) {
 			Component preview = preview();
-			if (preview == null || client.player == null || client.gui.hud.isHidden()) return;
+			if (preview == null || client.player == null || client.options.hideGui) return;
 			List<net.minecraft.util.FormattedCharSequence> lines = client.font.split(preview, Math.max(100, graphics.guiWidth() - 40));
 			int y = graphics.guiHeight() - 76 - lines.size() * (client.font.lineHeight + 1);
 			for (net.minecraft.util.FormattedCharSequence line : lines) {
-				graphics.centeredText(client.font, line, graphics.guiWidth() / 2, y, 0xFFFFFFFF);
+				graphics.drawCenteredString(client.font, line, graphics.guiWidth() / 2, y, 0xFFFFFFFF);
 				y += client.font.lineHeight + 1;
 			}
 		}
@@ -1494,7 +1494,7 @@ public final class Main implements ClientModInitializer {
 			awaitedTranscription = requestTranscription;
 			boolean preview = config.mode == RecordingMode.TAP;
 			String command = selectedCommand();
-			client.gui.hud.setOverlayMessage(Component.translatable("voiceinject.transcribing"), false);
+			client.gui.setOverlayMessage(Component.translatable("voiceinject.transcribing"), false);
 			// stop() has joined the microphone thread, so every captured chunk is queued ahead of finish().
 			captured.thenCompose(clip -> finishing == null ? CompletableFuture.completedFuture(List.<String>of()) : finishing.finish()).whenComplete((text, error) -> client.execute(() -> {
 				if (requestSession != session || requestTranscription != transcription || client.player == null) return;
@@ -1508,7 +1508,7 @@ public final class Main implements ClientModInitializer {
 						if (unavailable.downloading) {
 							showStatus(client, Component.translatable("voiceinject.model_downloading",
 									modelName(unavailable.speechModel), unavailable.speechModel.downloadSize()));
-						} else if (client.gui.screen() == null) {
+						} else if (client.screen == null) {
 							offerDownload(client, null, null);
 						}
 						return;
@@ -1523,18 +1523,18 @@ public final class Main implements ClientModInitializer {
 					pending = text;
 					selected = 0;
 					announcedSelection = -1;
-					client.gui.hud.setOverlayMessage(Component.empty(), false);
+					client.gui.setOverlayMessage(Component.empty(), false);
 					showPreview(client);
 				} else {
 					chat.sendAll(client, HotCommands.forSpeechAll(command, text.get(0)));
-					client.gui.hud.setOverlayMessage(Component.empty(), false);
+					client.gui.setOverlayMessage(Component.empty(), false);
 				}
 			}));
 		}
 
 		static void showStatus(Minecraft client, Component message) {
-			client.gui.hud.setOverlayMessage(message, false);
-			if (client.player != null) client.player.sendSystemMessage(message);
+			client.gui.setOverlayMessage(message, false);
+			if (client.player != null) client.player.displayClientMessage(message, false);
 		}
 
 		private static void drainClicks() {
