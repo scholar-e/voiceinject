@@ -4,21 +4,27 @@ An open source Minecraft Fabric mod that converts microphone input to text and s
 
 
 - **Hold:** hold **V** to record and release it to recognize and send.
-- **Tap:** press **V** to start recording, then **V** to stop and preview. Press **B** to cycle through up to ten distinct predictions and a final **Discard message** option. Press **V** to confirm the selection; confirming Discard sends nothing. Long predictions wrap above the hotbar, and each command of a multi-command hot command gets its own line.
-  
+- **Tap:** press **V** to start recording, then **V** to stop and preview. Press **B** to cycle through up to ten distinct predictions and a final **Discard message** option. Press **V** to confirm the selection; confirming Discard sends nothing.
+
+![Tap Mode: Demonstration of Multi-line wrapping in predictions. Commands show on separate lines when viewing tap mode predictions.](https://cdn.modrinth.com/data/cached_images/da65f806e9060fb01916049cb2dff1782b54ec70.webp)
+
+Sending coords to teammates while shifting/actively on the run/fighting is possible!
   ![Sentence Prediction 10th option, perfectly transcribed coords to send](https://cdn.modrinth.com/data/cached_images/8bc29c54e01b20a42047051beacec9991cf5862f.webp)
 - A red microphone indicator appears while recording. Previewing does not open chat or capture movement/combat controls. Opening settings cancels the current recording or preview.
 
 
-VoiceInject settings open automatically when Minecraft reaches its first screen after startup. The settings menu includes microphone selection and a **Configure keybinds** button. Press **O** in a world to reopen VoiceInject settings later and choose **Hold** or **Tap** mode. Turn **Voice input** off to use only hot commands: the voice keys then do nothing and no model is downloaded or kept in memory. Settings are saved in `config/voiceinject.json`.
+VoiceInject settings open automatically when Minecraft reaches its first screen after startup. The settings menu includes microphone selection and a **Configure keybinds** button. Press **O** in a world to reopen VoiceInject settings later and choose **Hold** or **Tap** mode. Settings are saved in `config/voiceinject.json`.
 
 The settings menu offers three local recognition models: **Small** (40 MB), **Lgraph** (128 MB), and **Full 0.22** (1.8 GB). Small remains the default because it is the lightest, fastest to download model. The selected model downloads on its first transcription and switches without restarting Minecraft. Full 0.22 can use substantially more memory. Tap predictions appear both above the hotbar and in system chat.
 
 
 ## Hot commands
-![Hot Commands screen](https://cdn.modrinth.com/data/cached_images/e03b5b91dd62e406f107ab5140f6eb8db5502030.webp)
 
-Open **O → Hot commands** to save up to five hot commands per profile. Profiles are named sets of hot commands, for example one per server: the top row switches profile, renames it, and adds or deletes profiles, and the profile shown when you press **Save** becomes the active one. An optional **Cycle hot command profile** key (unbound by default) switches profiles in game. Click a slot to edit it in a multi-line box and press **Done**; leave a slot blank to remove it. On the list, **Save** applies changes, while **Cancel** or Escape discards edits.
+![Hot Commands Main Screen](https://cdn.modrinth.com/data/cached_images/77b9c1ef97de214963e641d01506b913c879c82d.webp)
+The main Hot Commands screen shows 5 saveable slots for hot commands, and options to create or delete as many profiles as necessary. Profiles can be named, and hold can hold their own 5 hot commands.
+![Hot Commands editing](https://cdn.modrinth.com/data/cached_images/e03b5b91dd62e406f107ab5140f6eb8db5502030.webp)
+
+Open **O → Hot commands** to save up to five hot commands. Click a slot to edit it in a multi-line box and press **Done**; leave a slot blank to remove it. On the list, **Save** applies changes, while **Cancel** or Escape discards edits.
 
 - **C** cycles through saved commands and **Normal chat**, without sending anything. Selection resets on disconnect or opening settings.
 - For voice messages, save `/msg Alex {text}`. Record as usual and the recognized words replace `{text}`. A command without `{text}`, such as `/msg Alex`, acts as a prefix when recording speech. Tap previews show the full command before confirmation.
@@ -29,8 +35,9 @@ Open **O → Hot commands** to save up to five hot commands per profile. Profile
 
 
 
-## Contact Us (PLEASE)
+## Contact Us (PLEASE, we want to hear from you)
 Shoot me a DM on Discord (ghost_of_the_north) or leave an Issue on our Gitbub! We would love some reviews, and especially to hear about any issues.
+Hell, ask us for a feature, as long as you promise you'll use it.
 
 ## Human vs AI Usage
 Icons, messages, and logic are all human devised. AI was used for Fabric related syntax, and will be used to migrate across Minecraft versions. Speech to Text is not an "AI" technology.
