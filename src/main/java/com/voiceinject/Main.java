@@ -264,10 +264,6 @@ public final class Main implements ClientModInitializer {
 		private Component modelLabel() {
 			return Component.translatable("voiceinject.model", modelName(settings.speechModel));
 		}
-		private Tooltip modelTooltip() {
-			String key = "voiceinject.model." + settings.speechModel.name().toLowerCase(java.util.Locale.ROOT);
-			return Tooltip.create(Component.translatable(key + ".pros").append("\n").append(Component.translatable(key + ".cons")));
-		}
 		/** Whether the selected model is installed, downloading (with progress), unpacking or failed; read every frame. */
 		private Component modelStatus() {
 			if (!settings.speechEnabled) return Component.translatable("voiceinject.speech.off").withColor(0xFFAAAAAA);
@@ -290,44 +286,47 @@ public final class Main implements ClientModInitializer {
 				settings.mode = settings.mode == RecordingMode.HOLD ? RecordingMode.TAP : RecordingMode.HOLD;
 				saveFailed = !settings.save();
 				button.setMessage(modeLabel());
-			}).bounds(width / 2 - 100, height / 2 - 84, 98, 20).build());
+			}).bounds(width / 2 - 100, height / 2 - 92, 98, 20).build());
 			addRenderableWidget(Button.builder(speechLabel(), button -> {
 				settings.speechEnabled = !settings.speechEnabled;
 				if (!settings.speechEnabled) controller.speechToText.unload();
 				saveFailed = !settings.save();
 				button.setMessage(speechLabel());
-			}).bounds(width / 2 + 2, height / 2 - 84, 98, 20).build());
+			}).bounds(width / 2 + 2, height / 2 - 92, 98, 20).build());
 			addRenderableWidget(Button.builder(modelLabel(), button -> {
 				// No download here: the consent screen asks when settings close or recording starts.
 				settings.speechModel = settings.speechModel.next();
 				saveFailed = !settings.save();
 				button.setMessage(modelLabel());
-				button.setTooltip(modelTooltip());
-			}).bounds(width / 2 - 100, height / 2 - 60, 200, 20).tooltip(modelTooltip()).build());
+			}).bounds(width / 2 - 100, height / 2 - 68, 200, 20).build());
 			addRenderableWidget(Button.builder(microphoneLabel(), button -> {
 				int current = sources.indexOf(settings.microphoneSource);
 				settings.microphoneSource = sources.get((current + 1) % sources.size());
 				saveFailed = !settings.save();
 				button.setMessage(microphoneLabel());
-			}).bounds(width / 2 - 100, height / 2 - 12, 200, 20).build());
+			}).bounds(width / 2 - 100, height / 2 + 2, 200, 20).build());
 			addRenderableWidget(Button.builder(Component.translatable("voiceinject.keybinds"), button ->
 					minecraft.setScreen(new KeyBindsScreen(this, minecraft.options)))
-					.bounds(width / 2 - 100, height / 2 + 12, 98, 20).build());
+					.bounds(width / 2 - 100, height / 2 + 26, 98, 20).build());
 			addRenderableWidget(Button.builder(Component.translatable("voiceinject.hot.title"), button ->
 					minecraft.setScreen(new HotCommandScreen(this, settings)))
-					.bounds(width / 2 + 2, height / 2 + 12, 98, 20).build());
+					.bounds(width / 2 + 2, height / 2 + 26, 98, 20).build());
 			addRenderableWidget(Button.builder(Component.translatable("gui.done"), button -> onClose())
-					.bounds(width / 2 - 100, height / 2 + 58, 200, 20).build());
+					.bounds(width / 2 - 100, height / 2 + 66, 200, 20).build());
 		}
 		@Override public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
 			super.render(graphics, mouseX, mouseY, partialTick);
-			graphics.drawCenteredString(font, title, width / 2, height / 2 - 100, 0xFFFFFFFF);
+			graphics.drawCenteredString(font, title, width / 2, height / 2 - 108, 0xFFFFFFFF);
 			SpeechModel selected = settings.speechModel;
 			graphics.drawCenteredString(font, Component.translatable("voiceinject.model.sizes", selected.downloadSize(), selected.installedSize(), selected.memorySize()),
-					width / 2, height / 2 - 36, 0xFFCCCCCC);
-			graphics.drawCenteredString(font, modelStatus(), width / 2, height / 2 - 25, 0xFFFFFFFF);
-			graphics.drawCenteredString(font, Component.translatable("voiceinject.settings.help"), width / 2, height / 2 + 40, 0xFFCCCCCC);
-			if (saveFailed) graphics.drawCenteredString(font, Component.translatable("voiceinject.settings.save_failed"), width / 2, height / 2 + 82, 0xFFFF5555);
+					width / 2, height / 2 - 44, 0xFFCCCCCC);
+			// The model's strengths and costs, so players can choose before anything downloads.
+			String key = "voiceinject.model." + selected.name().toLowerCase(java.util.Locale.ROOT);
+			graphics.drawCenteredString(font, Component.translatable(key + ".pros"), width / 2, height / 2 - 33, 0xFF80FF80);
+			graphics.drawCenteredString(font, Component.translatable(key + ".cons"), width / 2, height / 2 - 22, 0xFFFF9090);
+			graphics.drawCenteredString(font, modelStatus(), width / 2, height / 2 - 11, 0xFFFFFFFF);
+			graphics.drawCenteredString(font, Component.translatable("voiceinject.settings.help"), width / 2, height / 2 + 50, 0xFFCCCCCC);
+			if (saveFailed) graphics.drawCenteredString(font, Component.translatable("voiceinject.settings.save_failed"), width / 2, height / 2 + 90, 0xFFFF5555);
 		}
 		@Override public void onClose() {
 			// After Okay the player returns here to watch the download; No leaves settings.
