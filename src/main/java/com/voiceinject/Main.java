@@ -1,6 +1,5 @@
 package com.voiceinject;
 
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -242,6 +241,8 @@ public final class Main implements ClientModInitializer {
 		private final Screen parent;
 		private final Config settings;
 		private boolean saveFailed;
+		/** Listed once per visit: init() runs again on every resize and on return from Key Binds or Hot commands. */
+		private final List<String> sources = MicrophoneCapture.availableSources();
 		ConfigScreen(Screen parent, Config settings) {
 			super(Component.translatable("voiceinject.settings"));
 			this.parent = parent;
@@ -285,7 +286,6 @@ public final class Main implements ClientModInitializer {
 					: Component.translatable("voiceinject.model.status.missing").withColor(0xFFAAAAAA);
 		}
 		@Override protected void init() {
-			List<String> sources = MicrophoneCapture.availableSources();
 			addRenderableWidget(Button.builder(modeLabel(), button -> {
 				settings.mode = settings.mode == RecordingMode.HOLD ? RecordingMode.TAP : RecordingMode.HOLD;
 				saveFailed = !settings.save();
@@ -589,7 +589,8 @@ public final class Main implements ClientModInitializer {
 		private final Config config;
 		private final AtomicBoolean recording = new AtomicBoolean();
 		private final AtomicInteger session = new AtomicInteger();
-		private final ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+		/** Bytes and loudest sample of the current recording, for the length cap and the log; the audio itself goes to the listener. */
+		private volatile int captured, peak;
 		private volatile TargetDataLine line;
 		private volatile Process pulseProcess;
 		private volatile InputStream pulseStream;
@@ -633,9 +634,8 @@ public final class Main implements ClientModInitializer {
 		/** Starts recording; each captured chunk also goes to {@code listener}, on the microphone thread. */
 		public boolean start(java.util.function.Consumer<AudioClip> listener) {
 			if (!recording.compareAndSet(false, true)) return false;
-			synchronized (buffer) {
-				buffer.reset();
-			}
+			captured = 0;
+			peak = 0;
 			TargetDataLine opened = null;
 			InputStream input = null;
 			Process process = null;
@@ -646,7 +646,8 @@ public final class Main implements ClientModInitializer {
 						process = new ProcessBuilder("parec",
 								"--device=" + source,
 								"--client-name=voiceinject", "--stream-name=Minecraft voice recognition",
-								"--rate=16000", "--format=s16le", "--channels=1", "--raw")
+								// Without a latency the sound server sends 2 s fragments and drops the last one on stop.
+								"--rate=16000", "--format=s16le", "--channels=1", "--raw", "--latency-msec=50")
 								.redirectError(ProcessBuilder.Redirect.DISCARD).start();
 						input = process.getInputStream();
 						// No wait for parec here: that froze the game for 100 ms per recording. The capture thread
@@ -713,16 +714,12 @@ public final class Main implements ClientModInitializer {
 				if (pulseProcess == currentProcess) pulseProcess = null;
 			}
 			worker = null;
-			byte[] pcm;
-			synchronized (buffer) { pcm = buffer.toByteArray(); }
-			LOGGER.info("Microphone recording stopped ({} bytes at {} Hz, peak {})",
-					pcm.length, (int) sampleRate, peakAmplitude(pcm));
-			return CompletableFuture.completedFuture(new AudioClip(pcm, sampleRate));
+			LOGGER.info("Microphone recording stopped ({} bytes at {} Hz, peak {})", captured, (int) sampleRate, peak);
+			return CompletableFuture.completedFuture(new AudioClip(new byte[0], sampleRate));
 		}
 		public boolean hasCompletedRecording() { return false; }
 		public void discard() {
 			if (recording.get()) stop();
-			synchronized (buffer) { buffer.reset(); }
 		}
 		public void close() { discard(); }
 
@@ -757,12 +754,11 @@ public final class Main implements ClientModInitializer {
 					}
 					heard = true;
 					int whole = (carry + count) & ~1;
-					synchronized (buffer) {
-						if (session.get() != id || buffer.size() >= maximum) break;
-						int kept = Math.min(whole, maximum - buffer.size());
-						buffer.write(chunk, 0, kept);
-						if (kept > 0) listener.accept(new AudioClip(java.util.Arrays.copyOf(chunk, kept), rate));
-					}
+					if (session.get() != id || captured >= maximum) break;
+					int kept = Math.min(whole, maximum - captured);
+					captured += kept;
+					peak = Math.max(peak, peakAmplitude(chunk, kept));
+					if (kept > 0) listener.accept(new AudioClip(java.util.Arrays.copyOf(chunk, kept), rate));
 					carry = carry + count - whole;
 					if (carry == 1) chunk[0] = chunk[whole];
 				}
@@ -788,9 +784,9 @@ public final class Main implements ClientModInitializer {
 			return "@DEFAULT_SOURCE@";
 		}
 
-		private static int peakAmplitude(byte[] pcm) {
+		private static int peakAmplitude(byte[] pcm, int length) {
 			int peak = 0;
-			for (int i = 0; i + 1 < pcm.length; i += 2) {
+			for (int i = 0; i + 1 < length; i += 2) {
 				int sample = Math.abs((short) ((pcm[i] & 0xff) | (pcm[i + 1] << 8)));
 				if (sample > peak) peak = sample;
 			}
@@ -976,7 +972,8 @@ public final class Main implements ClientModInitializer {
 						LOGGER.info("Speech recognition finished with {} predictions", text.size());
 						return text;
 					} finally {
-						close();
+						// Freeing the decoder takes 5-7 ms; queued so the result is not held back by it.
+						executor.execute(this::close);
 					}
 				}, executor);
 			}
