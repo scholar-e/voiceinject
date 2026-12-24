@@ -10,12 +10,12 @@ An open source Minecraft Fabric mod that converts microphone input to text and s
 
 Sending coords to teammates while shifting/actively on the run/fighting is possible!
   ![Sentence Prediction 10th option, perfectly transcribed coords to send](https://cdn.modrinth.com/data/cached_images/8bc29c54e01b20a42047051beacec9991cf5862f.webp)
-- A red microphone indicator appears while recording. Previewing does not open chat or capture movement/combat controls. Opening settings cancels the current recording or preview.
+- A red microphone indicator appears while recording, and the words recognized so far appear live above the hotbar. Previewing does not open chat or capture movement/combat controls. Opening settings cancels the current recording or preview.
 
 
 VoiceInject settings open automatically when Minecraft reaches its first screen after startup. The settings menu includes microphone selection and a **Configure keybinds** button. Press **O** in a world to reopen VoiceInject settings later and choose **Hold** or **Tap** mode. Settings are saved in `config/voiceinject.json`.
 
-The settings menu offers three local recognition models: **Small** (40 MB), **Lgraph** (128 MB), and **Full 0.22** (1.8 GB). Small remains the default because it is the lightest, fastest to download model. The selected model downloads on its first transcription and switches without restarting Minecraft. Full 0.22 can use substantially more memory. Tap predictions appear both above the hotbar and in system chat.
+The settings menu offers three local recognition models: **Small** (40 MB), **Lgraph** (128 MB), and **Full 0.22** (1.8 GB). Small remains the default because it is the lightest, fastest to download model. The selected model downloads on its first transcription and switches without restarting Minecraft. It loads in the background when you join a world or close settings, so the first recording does not wait for it, and it is freed when you leave the world. Full 0.22 can use substantially more memory. Tap predictions appear both above the hotbar and in system chat.
 
 
 ## Hot commands

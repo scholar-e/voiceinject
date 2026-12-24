@@ -319,7 +319,10 @@ public final class Main implements ClientModInitializer {
 		}
 		@Override public void onClose() {
 			// After Okay the player returns here to watch the download; No leaves settings.
-			if (!controller.offerDownload(minecraft, this, parent)) minecraft.gui.setScreen(parent);
+			if (controller.offerDownload(minecraft, this, parent)) return;
+			minecraft.gui.setScreen(parent);
+			// A newly chosen model loads now, not on the next recording.
+			if (minecraft.player != null) controller.speechToText.preload();
 		}
 		@Override public boolean isPauseScreen() { return false; }
 	}
@@ -584,6 +587,8 @@ public final class Main implements ClientModInitializer {
 		public MicrophoneCapture(Config config) { this.config = config; }
 		public boolean isRecording() { return recording.get(); }
 		public void warmUp() { /* The stream is opened only while recording. */ }
+		/** Last result of {@link #availableSources}, so starting a recording need not run pactl. */
+		private static volatile List<String> knownSources;
 		public static List<String> availableSources() {
 			List<String> sources = new ArrayList<>();
 			sources.add("@DEFAULT_SOURCE@");
@@ -603,6 +608,8 @@ public final class Main implements ClientModInitializer {
 							.map(columns -> columns[1]).filter(source -> !sources.contains(source))
 							.forEach(sources::add);
 				}
+				// Only a complete listing is cached; a failed one would hide the saved microphone.
+				knownSources = List.copyOf(sources);
 			} catch (IOException e) {
 				LOGGER.debug("PulseAudio source listing unavailable", e);
 			} catch (InterruptedException e) {
@@ -762,7 +769,8 @@ public final class Main implements ClientModInitializer {
 			if (requested == null || requested.isBlank() || requested.equals("@DEFAULT_SOURCE@")) {
 				return "@DEFAULT_SOURCE@";
 			}
-			if (availableSources().contains(requested)) return requested;
+			List<String> known = knownSources;
+			if ((known != null ? known : availableSources()).contains(requested)) return requested;
 			LOGGER.warn("Saved microphone source '{}' is unavailable on this computer; using the system default", requested);
 			return "@DEFAULT_SOURCE@";
 		}
@@ -901,6 +909,9 @@ public final class Main implements ClientModInitializer {
 		final class Recognition implements java.util.function.Consumer<MicrophoneCapture.AudioClip> {
 			private Recognizer recognizer;
 			private Exception failure;
+			/** Words heard so far, shown while recording; written on the recognition thread. */
+			private volatile String partial = "";
+			String partial() { return partial; }
 
 			private Recognition(Exception failure) { this.failure = failure; }
 
@@ -921,6 +932,10 @@ public final class Main implements ClientModInitializer {
 					try {
 						byte[] sixteenKhz = to16kHz(chunk.pcm(), chunk.sampleRate());
 						recognizer.acceptWaveForm(sixteenKhz, sixteenKhz.length);
+						// Measured at well under a millisecond, so it is refreshed with every chunk.
+						JsonElement parsed = JsonParser.parseString(recognizer.getPartialResult());
+						JsonElement text = parsed.isJsonObject() ? parsed.getAsJsonObject().get("partial") : null;
+						if (text != null && text.isJsonPrimitive()) partial = text.getAsString();
 					} catch (RuntimeException e) {
 						failure = e;
 						close();
@@ -979,6 +994,16 @@ public final class Main implements ClientModInitializer {
 			loadedModel = selected;
 			LOGGER.info("Vosk model loaded: {}", selected);
 			return model;
+		}
+
+		/** Loads the selected model in the background if voice input is on and the model is installed. */
+		void preload() {
+			SpeechModel selected = config.speechModel;
+			if (!config.speechEnabled || !modelReady(selected)) return;
+			executor.execute(() -> {
+				try { ensureModel(selected); }
+				catch (Exception e) { LOGGER.warn("Could not preload {} Vosk model", selected, e); }
+			});
 		}
 
 		/** Frees the loaded model, for example after leaving a world. Runs after any transcription in progress. */
@@ -1278,8 +1303,8 @@ public final class Main implements ClientModInitializer {
 				return;
 			}
 			if (client.player == null || connection != client.player.connection) {
-				// Leaving a world frees the model's memory; the next recording loads it again.
-				if (connection != null) speechToText.unload();
+				// Leaving a world frees the model's memory; switching servers keeps it loaded.
+				if (connection != null && client.player == null) speechToText.unload();
 				connection = client.player == null ? null : client.player.connection;
 				session++;
 				transcription++;
@@ -1290,7 +1315,11 @@ public final class Main implements ClientModInitializer {
 				chat.clear();
 				microphone.close();
 				cancelRecognition();
-				if (client.player != null) microphone.warmUp();
+				if (client.player != null) {
+					microphone.warmUp();
+					// Load the model on joining, so the first recording does not wait for it.
+					speechToText.preload();
+				}
 				drainClicks();
 				return;
 			}
@@ -1476,11 +1505,16 @@ public final class Main implements ClientModInitializer {
 		/** Draws the preview wrapped to the screen, its last line just above the action bar. */
 		void renderPreview(GuiGraphicsExtractor graphics, Minecraft client) {
 			Component preview = preview();
+			int color = 0xFFFFFFFF;
+			if (preview == null && recognition != null && !recognition.partial().isEmpty()) {
+				preview = Component.literal(recognition.partial());
+				color = 0xFFBBBBBB;
+			}
 			if (preview == null || client.player == null || client.gui.hud.isHidden()) return;
 			List<net.minecraft.util.FormattedCharSequence> lines = client.font.split(preview, Math.max(100, graphics.guiWidth() - 40));
 			int y = graphics.guiHeight() - 76 - lines.size() * (client.font.lineHeight + 1);
 			for (net.minecraft.util.FormattedCharSequence line : lines) {
-				graphics.centeredText(client.font, line, graphics.guiWidth() / 2, y, 0xFFFFFFFF);
+				graphics.centeredText(client.font, line, graphics.guiWidth() / 2, y, color);
 				y += client.font.lineHeight + 1;
 			}
 		}
