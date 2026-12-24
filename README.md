@@ -12,7 +12,7 @@ An open source Minecraft Fabric mod that converts microphone input to text and s
 
 VoiceInject settings open automatically when Minecraft reaches its first screen after startup. The settings menu includes microphone selection and a **Configure keybinds** button. Press **O** in a world to reopen VoiceInject settings later and choose **Hold** or **Tap** mode. Turn **Voice input** off to use only hot commands: the voice keys then do nothing and no model is downloaded or kept in memory. Settings are saved in `config/voiceinject.json`.
 
-The settings menu offers three local recognition models: **Small** (40 MB), **Lgraph** (128 MB), and **Full 0.22** (1.8 GB). Small remains the default because it is the lightest, fastest to download model. The selected model downloads on its first transcription and switches without restarting Minecraft. It loads in the background when you join a world or close settings, so the first recording does not wait for it, and it is freed when you leave the world. Full 0.22 can use substantially more memory. Tap predictions appear both above the hotbar and in system chat.
+The settings menu offers three local recognition models: **Small** (40 MB), **Lgraph** (128 MB), and **Full 0.22** (1.8 GB). Lgraph is the default; Small is the lightest and fastest to download. The selected model downloads on its first transcription and switches without restarting Minecraft. It loads in the background when you join a world or close settings, so the first recording does not wait for it, and it is freed when you leave the world. Full 0.22 can use substantially more memory. Tap predictions appear above the hotbar, and the first one is also copied to system chat.
 
 
 ## Hot commands
