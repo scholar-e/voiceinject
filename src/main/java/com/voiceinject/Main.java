@@ -534,30 +534,30 @@ public final class Main implements ClientModInitializer {
 		public static void register() {
 			category = KeyMapping.Category.register(Identifier.fromNamespaceAndPath(MOD_ID, "voice"));
 			cycleHotCommand = KeyMappingHelper.registerKeyMapping(new KeyMapping("key.voiceinject.cycle_hot_command",
-					InputConstants.Type.KEYSYM, InputConstants.KEY_C, category));
+					InputConstants.Type.KEYBOARD, InputConstants.KEY_C, category));
 			sendHotCommand = KeyMappingHelper.registerKeyMapping(new KeyMapping("key.voiceinject.send_hot_command",
-					InputConstants.Type.KEYSYM, InputConstants.KEY_H, category));
+					InputConstants.Type.KEYBOARD, InputConstants.KEY_H, category));
 			// Unbound by default: most players switch profiles in the Hot commands menu.
 			cycleProfile = KeyMappingHelper.registerKeyMapping(new KeyMapping("key.voiceinject.cycle_profile",
-					InputConstants.Type.KEYSYM, InputConstants.UNKNOWN.getValue(), category));
+					InputConstants.Type.KEYBOARD, InputConstants.UNKNOWN.getValue(), category));
 
 			record = KeyMappingHelper.registerKeyMapping(new KeyMapping(
 					"key.voiceinject.record",
-					InputConstants.Type.KEYSYM,
+					InputConstants.Type.KEYBOARD,
 					InputConstants.KEY_V,
 					category
 			));
 
 			cycleAlternative = KeyMappingHelper.registerKeyMapping(new KeyMapping(
 					"key.voiceinject.cycle_alternative",
-					InputConstants.Type.KEYSYM,
+					InputConstants.Type.KEYBOARD,
 					InputConstants.KEY_B,
 					category
 			));
 
 			openConfig = KeyMappingHelper.registerKeyMapping(new KeyMapping(
 					"key.voiceinject.open_config",
-					InputConstants.Type.KEYSYM,
+					InputConstants.Type.KEYBOARD,
 					InputConstants.KEY_O,
 					category
 			));
