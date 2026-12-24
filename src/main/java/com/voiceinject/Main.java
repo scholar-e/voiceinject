@@ -59,6 +59,7 @@ import net.minecraft.client.gui.screens.options.controls.KeyBindsScreen;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.MultiLineEditBox;
+import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import net.minecraft.client.KeyMapping;
@@ -105,7 +106,13 @@ public final class Main implements ClientModInitializer {
 				graphics.fill(11, 20, 17, 21, 0xFFFFFFFF);
 				graphics.fill(13, 21, 15, 24, 0xFFFFFFFF);
 				graphics.fill(11, 24, 17, 25, 0xFFFFFFFF);
-				graphics.text(client.font, Component.translatable("voiceinject.recording"), 24, 13, 0xFFFFFFFF);
+				// Audio recorded while the model loads is kept and decoded once it is ready.
+				graphics.text(client.font, Component.translatable(controller.speechToText.loaded()
+						? "voiceinject.recording" : "voiceinject.recording.loading"), 24, 13, 0xFFFFFFFF);
+				// In Hold mode the release sends straight to this command, so it must be visible before then.
+				String command = controller.selectedCommand();
+				if (!command.isEmpty()) graphics.text(client.font, client.font.plainSubstrByWidth(Component.translatable("voiceinject.hot.selected",
+						HotCommands.display(command)).getString(), graphics.guiWidth() - 16), 8, 30, 0xFFFFFF80);
 			}
 		});
 		HudElementRegistry.addLast(Identifier.fromNamespaceAndPath(MOD_ID, "preview"),
@@ -256,6 +263,10 @@ public final class Main implements ClientModInitializer {
 		private Component modelLabel() {
 			return Component.translatable("voiceinject.model", modelName(settings.speechModel));
 		}
+		private Tooltip modelTooltip() {
+			String key = "voiceinject.model." + settings.speechModel.name().toLowerCase(java.util.Locale.ROOT);
+			return Tooltip.create(Component.translatable(key + ".pros").append("\n").append(Component.translatable(key + ".cons")));
+		}
 		/** Whether the selected model is installed, downloading (with progress), unpacking or failed; read every frame. */
 		private Component modelStatus() {
 			if (!settings.speechEnabled) return Component.translatable("voiceinject.speech.off").withColor(0xFFAAAAAA);
@@ -291,7 +302,8 @@ public final class Main implements ClientModInitializer {
 				settings.speechModel = settings.speechModel.next();
 				saveFailed = !settings.save();
 				button.setMessage(modelLabel());
-			}).bounds(width / 2 - 100, height / 2 - 60, 200, 20).build());
+				button.setTooltip(modelTooltip());
+			}).bounds(width / 2 - 100, height / 2 - 60, 200, 20).tooltip(modelTooltip()).build());
 			addRenderableWidget(Button.builder(microphoneLabel(), button -> {
 				int current = sources.indexOf(settings.microphoneSource);
 				settings.microphoneSource = sources.get((current + 1) % sources.size());
@@ -421,7 +433,8 @@ public final class Main implements ClientModInitializer {
 				drafts.remove(current);
 				current = Math.min(current, names.size() - 1);
 				rebuildWidgets();
-			}).bounds(left + 2 * wide + narrow + 12, top, narrow, 20).build());
+			}).bounds(left + 2 * wide + narrow + 12, top, narrow, 20)
+					.tooltip(Tooltip.create(Component.translatable("voiceinject.profile.delete.tooltip"))).build());
 			delete.active = names.size() > 1;
 			for (int i = 0; i < HotCommands.LIMIT; i++) {
 				final int slot = i;
@@ -847,6 +860,8 @@ public final class Main implements ClientModInitializer {
 		Progress progress(SpeechModel selected) { return downloads.get(selected); }
 		boolean failed(SpeechModel selected) { return failed.contains(selected); }
 		boolean installed(SpeechModel selected) { return modelReady(selected); }
+		/** Whether the selected model is in memory, so recording starts decoding at once. */
+		boolean loaded() { return model != null && loadedModel == config.speechModel; }
 
 		static final class ModelUnavailableException extends Exception {
 			final SpeechModel speechModel;
@@ -879,6 +894,14 @@ public final class Main implements ClientModInitializer {
 				} finally {
 					downloads.remove(selected);
 				}
+				// The player was told to record again when it finishes, so say when that is.
+				boolean ok = !failed.contains(selected);
+				Minecraft client = Minecraft.getInstance();
+				client.execute(() -> {
+					if (client.player == null) return;
+					VoiceController.showStatus(client, Component.translatable(ok ? "voiceinject.model_ready" : "voiceinject.model_failed", modelName(selected)));
+					if (ok) preload();
+				});
 			});
 		}
 
@@ -1494,11 +1517,12 @@ public final class Main implements ClientModInitializer {
 					Keybinds.record.getTranslatedKeyMessage());
 		}
 
-		/** The HUD draws the preview itself; this only repeats a newly selected prediction in chat. */
+		/** The HUD draws the preview itself; this only copies the first prediction of a recording to chat. */
 		private void showPreview(Minecraft client) {
 			if (announcedSelection != selected) {
+				// Only the first prediction goes to chat; the HUD shows the current one, and cycling would flood chat.
+				if (announcedSelection < 0) client.player.sendSystemMessage(preview());
 				announcedSelection = selected;
-				client.player.sendSystemMessage(preview());
 			}
 		}
 
@@ -1513,8 +1537,12 @@ public final class Main implements ClientModInitializer {
 			if (preview == null || client.player == null || client.gui.hud.isHidden()) return;
 			List<net.minecraft.util.FormattedCharSequence> lines = client.font.split(preview, Math.max(100, graphics.guiWidth() - 40));
 			int y = graphics.guiHeight() - 76 - lines.size() * (client.font.lineHeight + 1);
+			// Chat's default backdrop, or the player's Text Background Opacity when set to Everywhere.
+			int backdrop = client.options.getBackgroundColor(0x80000000);
 			for (net.minecraft.util.FormattedCharSequence line : lines) {
-				graphics.centeredText(client.font, line, graphics.guiWidth() / 2, y, color);
+				int half = client.font.width(line) / 2, center = graphics.guiWidth() / 2;
+				if (backdrop != 0) graphics.fill(center - half - 2, y - 1, center + half + 2, y + client.font.lineHeight, backdrop);
+				graphics.centeredText(client.font, line, center, y, color);
 				y += client.font.lineHeight + 1;
 			}
 		}
