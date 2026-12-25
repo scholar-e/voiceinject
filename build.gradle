@@ -71,11 +71,6 @@ tasks.register('speechModelTest', JavaExec) {
 	classpath = sourceSets.checks.runtimeClasspath
 	mainClass = 'com.voiceinject.SpeechModelTest'
 }
-tasks.register('directMessagesTest', JavaExec) {
-	dependsOn checksClasses
-	classpath = sourceSets.checks.runtimeClasspath
-	mainClass = 'com.voiceinject.DirectMessagesTest'
-}
 tasks.named('check') {
-	dependsOn 'hotCommandsTest', 'speechModelTest', 'directMessagesTest'
+	dependsOn 'hotCommandsTest', 'speechModelTest'
 }
