@@ -1,5 +1,6 @@
 package com.voiceinject;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -50,23 +51,18 @@ import com.mojang.blaze3d.platform.InputConstants;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
-import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.fabricmc.loader.api.FabricLoader;
 
-import net.minecraft.client.gui.screens.ChatScreen;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.options.controls.KeyBindsScreen;
-import net.minecraft.client.gui.components.AbstractSliderButton;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.MultiLineEditBox;
-import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.GuiGraphics;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
-import net.minecraft.network.chat.ChatType;
 import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
@@ -82,8 +78,6 @@ public final class Main implements ClientModInitializer {
 	public static final Logger LOGGER = LoggerFactory.getLogger(MOD_ID);
 
 	private static Config config;
-	/** Direct message conversations; memory only unless the player chooses to save history. */
-	static final DirectMessages dms = new DirectMessages();
 	private static VoiceController controller;
 
 	@Override
@@ -95,35 +89,11 @@ public final class Main implements ClientModInitializer {
 				config,
 				new MicrophoneCapture(config),
 				new SpeechToText(config),
-				new ChatInjector(config)
+				new ChatInjector()
 		);
 
 		ClientTickEvents.END_CLIENT_TICK.register(controller::tick);
-		ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
-			controller.microphone.close();
-			if (config.dmSaveHistory) DmHistory.save();
-		});
-		if (config.dmSaveHistory) DmHistory.load();
-		ClientReceiveMessageEvents.CHAT.register((message, signed, sender, params, time) -> {
-			dms.remember(message.getString());
-			boolean incoming = params.chatType().is(ChatType.MSG_COMMAND_INCOMING);
-			if (!incoming && !params.chatType().is(ChatType.MSG_COMMAND_OUTGOING)) return;
-			// Vanilla /msg: the chat type says it is a DM, so no pattern is needed.
-			String player = incoming ? (sender != null ? sender.name() : params.name().getString())
-					: params.targetName().map(Component::getString).orElse(null);
-			String text = signed != null ? signed.decoratedContent().getString() : message.getString();
-			if (player != null) controller.onDirectMessage(player, incoming, text);
-		});
-		ClientReceiveMessageEvents.GAME.register((message, overlay) -> {
-			if (overlay) return;
-			String line = message.getString();
-			dms.remember(line);
-			// Only system messages are matched against formats; player chat could otherwise imitate a DM.
-			DirectMessages.Parsed parsed = DirectMessages.parse(line, config.dmFormats);
-			if (parsed != null) controller.onDirectMessage(parsed.player(), parsed.incoming(), parsed.message());
-		});
-		HudElementRegistry.addLast(Identifier.fromNamespaceAndPath(MOD_ID, "direct_messages"),
-				(graphics, delta) -> controller.renderDirectMessages(graphics, Minecraft.getInstance()));
+		ClientLifecycleEvents.CLIENT_STOPPING.register(client -> controller.microphone.close());
 		HudElementRegistry.addLast(Identifier.fromNamespaceAndPath(MOD_ID, "recording"), (graphics, delta) -> {
 			Minecraft client = Minecraft.getInstance();
 			if (client.player != null && controller.microphone.isRecording() && !client.options.hideGui) {
@@ -135,22 +105,13 @@ public final class Main implements ClientModInitializer {
 				graphics.fill(11, 20, 17, 21, 0xFFFFFFFF);
 				graphics.fill(13, 21, 15, 24, 0xFFFFFFFF);
 				graphics.fill(11, 24, 17, 25, 0xFFFFFFFF);
-				// Audio recorded while the model loads is kept and decoded once it is ready.
-				graphics.drawString(client.font, Component.translatable(controller.speechToText.loaded()
-						? "voiceinject.recording" : "voiceinject.recording.loading"), 24, 13, 0xFFFFFFFF);
-				// In Hold mode the release sends straight to this command, so it must be visible before then.
-				String command = controller.selectedCommand();
-				if (!command.isEmpty()) graphics.drawString(client.font, client.font.plainSubstrByWidth(Component.translatable("voiceinject.hot.selected",
-						HotCommands.display(command)).getString(), graphics.guiWidth() - 16), 8, 30, 0xFFFFFF80);
+				graphics.drawString(client.font, Component.translatable("voiceinject.recording"), 24, 13, 0xFFFFFFFF);
 			}
 		});
 		HudElementRegistry.addLast(Identifier.fromNamespaceAndPath(MOD_ID, "preview"),
 				(graphics, delta) -> controller.renderPreview(graphics, Minecraft.getInstance()));
 		LOGGER.info("Initialized (mode={})", config.mode);
 	}
-
-	/** When the DM panel shows: for a few seconds after a message, always, or never. */
-	public enum DmPanel { AUTO, ALWAYS, OFF }
 
 	public enum RecordingMode {
 		/** Hold to record, release to transcribe and send. */
@@ -166,21 +127,11 @@ public final class Main implements ClientModInitializer {
 		/** Off: no recording, no model download or memory; hot commands still work. */
 		public boolean speechEnabled = true;
 		/** Named sets of hot commands; never empty. */
-		public List<Profile> profiles = List.of(new Profile("Default", List.of(), ""));
+		public List<Profile> profiles = List.of(new Profile("Default", List.of()));
 		public int profile;
 		public String microphoneSource = "@DEFAULT_SOURCE@";
-		/** Patterns that find DMs in server messages; vanilla /msg needs none. */
-		public List<DirectMessages.Format> dmFormats = DirectMessages.DEFAULT_FORMATS;
-		/** How a DM reply is sent; {player} is the conversation, {text} the reply. */
-		public String dmReplyCommand = "/msg {player} {text}";
-		/** Keep DM history between sessions in voiceinject-dms.json instead of only until leaving the world. */
-		public boolean dmSaveHistory;
-		public DmPanel dmPanel = DmPanel.AUTO;
 
-		/** A named set of hot commands; link is the server address or world name that selects it on joining, or empty. */
-		public record Profile(String name, List<String> commands, String link) {}
-		/** Pause before each chained command after the first, in ticks, picked at random in this range. */
-		public int delayMinTicks = HotCommands.DEFAULT_MIN_SPACING_TICKS, delayMaxTicks = HotCommands.DEFAULT_MAX_SPACING_TICKS;
+		public record Profile(String name, List<String> commands) {}
 		static final int NAME_LENGTH = 32;
 
 		/** The hot commands of the active profile. */
@@ -196,11 +147,6 @@ public final class Main implements ClientModInitializer {
 				if (!value.isEmpty() && HotCommands.valid(value) && commands.size() < HotCommands.LIMIT) commands.add(value);
 			}
 			return List.copyOf(commands);
-		}
-
-		/** A reply command is one valid command naming {player}. */
-		static boolean validReply(String reply) {
-			return reply.contains("{player}") && HotCommands.valid(reply) && HotCommands.split(reply).size() == 1;
 		}
 
 		static String profileName(String name, int index) {
@@ -229,36 +175,14 @@ public final class Main implements ClientModInitializer {
 							if (!entry.isJsonObject()) continue;
 							JsonObject object = entry.getAsJsonObject();
 							JsonElement name = object.get("name");
-							JsonElement link = object.get("link");
 							profiles.add(new Profile(profileName(name != null && name.isJsonPrimitive() ? name.getAsString() : "", profiles.size()),
-									commands(object.get("commands")), link != null && link.isJsonPrimitive() ? link.getAsString() : ""));
+									commands(object.get("commands"))));
 						}
 					} else {
 						// Settings from before profiles: their hot commands become the first profile.
-						profiles.add(new Profile("Default", commands(saved.get("hotCommands")), ""));
+						profiles.add(new Profile("Default", commands(saved.get("hotCommands"))));
 					}
 					if (!profiles.isEmpty()) result.profiles = List.copyOf(profiles);
-					if (saved.has("delayMinTicks") && saved.has("delayMaxTicks")) {
-						result.delayMinTicks = Math.clamp(saved.get("delayMinTicks").getAsInt(), HotCommands.MIN_SPACING_LIMIT, HotCommands.MAX_SPACING_LIMIT);
-						result.delayMaxTicks = Math.clamp(saved.get("delayMaxTicks").getAsInt(), result.delayMinTicks, HotCommands.MAX_SPACING_LIMIT);
-					}
-					if (saved.has("dmFormats") && saved.get("dmFormats").isJsonArray()) {
-						List<DirectMessages.Format> formats = new ArrayList<>();
-						for (JsonElement entry : saved.getAsJsonArray("dmFormats")) {
-							if (!entry.isJsonObject() || !entry.getAsJsonObject().has("pattern")) continue;
-							JsonObject object = entry.getAsJsonObject();
-							DirectMessages.Format format = DirectMessages.Format.of(object.get("pattern").getAsString(),
-									!object.has("incoming") || object.get("incoming").getAsBoolean());
-							if (format != null) formats.add(format);
-						}
-						result.dmFormats = List.copyOf(formats);
-					}
-					if (saved.has("dmReplyCommand") && saved.get("dmReplyCommand").isJsonPrimitive()) {
-						String reply = saved.get("dmReplyCommand").getAsString().trim();
-						if (validReply(reply)) result.dmReplyCommand = reply;
-					}
-					if (saved.has("dmSaveHistory") && saved.get("dmSaveHistory").isJsonPrimitive()) result.dmSaveHistory = saved.get("dmSaveHistory").getAsBoolean();
-					result.dmPanel = enumOr(saved, "dmPanel", DmPanel.class, result.dmPanel);
 					if (saved.has("profile") && saved.get("profile").isJsonPrimitive()) {
 						result.profile = Math.clamp(saved.get("profile").getAsInt(), 0, result.profiles.size() - 1);
 					}
@@ -292,7 +216,6 @@ public final class Main implements ClientModInitializer {
 					for (Profile each : profiles) {
 						JsonObject object = new JsonObject();
 						object.addProperty("name", each.name());
-						object.addProperty("link", each.link());
 						JsonArray commands = new JsonArray();
 						each.commands().forEach(commands::add);
 						object.add("commands", commands);
@@ -300,19 +223,6 @@ public final class Main implements ClientModInitializer {
 					}
 					saved.add("profiles", profilesJson);
 					saved.addProperty("profile", profile);
-					saved.addProperty("delayMinTicks", delayMinTicks);
-					saved.addProperty("delayMaxTicks", delayMaxTicks);
-					JsonArray formats = new JsonArray();
-					for (DirectMessages.Format format : dmFormats) {
-						JsonObject object = new JsonObject();
-						object.addProperty("pattern", format.pattern());
-						object.addProperty("incoming", format.incoming());
-						formats.add(object);
-					}
-					saved.add("dmFormats", formats);
-					saved.addProperty("dmReplyCommand", dmReplyCommand);
-					saved.addProperty("dmSaveHistory", dmSaveHistory);
-					saved.addProperty("dmPanel", dmPanel.name());
 					Files.writeString(temporary, new GsonBuilder().setPrettyPrinting().create().toJson(saved) + "\n");
 					Files.move(temporary, path(), StandardCopyOption.REPLACE_EXISTING);
 				} finally { Files.deleteIfExists(temporary); }
@@ -321,69 +231,10 @@ public final class Main implements ClientModInitializer {
 		}
 	}
 
-	/** Saves and loads DM history in voiceinject-dms.json, only when the player has chosen to keep it. */
-	static final class DmHistory {
-		private static Path path() {
-			return FabricLoader.getInstance().getConfigDir().resolve("voiceinject-dms.json");
-		}
-		static void load() {
-			if (!Files.exists(path())) return;
-			try {
-				JsonArray saved = JsonParser.parseString(Files.readString(path())).getAsJsonArray();
-				for (JsonElement entry : saved) {
-					JsonObject object = entry.getAsJsonObject();
-					DirectMessages.Conversation conversation = dms.restore(object.get("player").getAsString());
-					conversation.muted = object.has("muted") && object.get("muted").getAsBoolean();
-					for (JsonElement each : object.getAsJsonArray("messages")) {
-						JsonObject message = each.getAsJsonObject();
-						conversation.messages.addLast(new DirectMessages.Message(message.get("incoming").getAsBoolean(),
-								message.get("text").getAsString(), message.get("time").getAsLong()));
-						conversation.lastActivity = Math.max(conversation.lastActivity, message.get("time").getAsLong());
-					}
-				}
-			} catch (Exception e) {
-				LOGGER.warn("Could not load saved direct messages", e);
-			}
-		}
-		static void save() {
-			JsonArray saved = new JsonArray();
-			for (DirectMessages.Conversation conversation : dms.recent()) {
-				JsonObject object = new JsonObject();
-				object.addProperty("player", conversation.player);
-				object.addProperty("muted", conversation.muted);
-				JsonArray messages = new JsonArray();
-				for (DirectMessages.Message message : conversation.messages) {
-					JsonObject each = new JsonObject();
-					each.addProperty("incoming", message.incoming());
-					each.addProperty("text", message.text());
-					each.addProperty("time", message.time());
-					messages.add(each);
-				}
-				object.add("messages", messages);
-				saved.add(object);
-			}
-			try {
-				Path temporary = Files.createTempFile(path().getParent(), "voiceinject-dms", ".tmp");
-				try {
-					Files.writeString(temporary, saved.toString());
-					Files.move(temporary, path(), StandardCopyOption.REPLACE_EXISTING);
-				} finally { Files.deleteIfExists(temporary); }
-			} catch (IOException e) {
-				LOGGER.warn("Could not save direct messages", e);
-			}
-		}
-		static void delete() {
-			try { Files.deleteIfExists(path()); }
-			catch (IOException e) { LOGGER.warn("Could not delete saved direct messages", e); }
-		}
-	}
-
 	public static final class ConfigScreen extends Screen {
 		private final Screen parent;
 		private final Config settings;
 		private boolean saveFailed;
-		/** Listed once per visit: init() runs again on every resize and on return from Key Binds or Hot commands. */
-		private final List<String> sources = MicrophoneCapture.availableSources();
 		ConfigScreen(Screen parent, Config settings) {
 			super(Component.translatable("voiceinject.settings"));
 			this.parent = parent;
@@ -423,61 +274,52 @@ public final class Main implements ClientModInitializer {
 					: Component.translatable("voiceinject.model.status.missing").withColor(0xFFAAAAAA);
 		}
 		@Override protected void init() {
+			List<String> sources = MicrophoneCapture.availableSources();
 			addRenderableWidget(Button.builder(modeLabel(), button -> {
 				settings.mode = settings.mode == RecordingMode.HOLD ? RecordingMode.TAP : RecordingMode.HOLD;
 				saveFailed = !settings.save();
 				button.setMessage(modeLabel());
-			}).bounds(width / 2 - 100, height / 2 - 100, 98, 20).build());
+			}).bounds(width / 2 - 100, height / 2 - 84, 98, 20).build());
 			addRenderableWidget(Button.builder(speechLabel(), button -> {
 				settings.speechEnabled = !settings.speechEnabled;
 				if (!settings.speechEnabled) controller.speechToText.unload();
 				saveFailed = !settings.save();
 				button.setMessage(speechLabel());
-			}).bounds(width / 2 + 2, height / 2 - 100, 98, 20).build());
+			}).bounds(width / 2 + 2, height / 2 - 84, 98, 20).build());
 			addRenderableWidget(Button.builder(modelLabel(), button -> {
 				// No download here: the consent screen asks when settings close or recording starts.
 				settings.speechModel = settings.speechModel.next();
 				saveFailed = !settings.save();
 				button.setMessage(modelLabel());
-			}).bounds(width / 2 - 100, height / 2 - 76, 200, 20).build());
+			}).bounds(width / 2 - 100, height / 2 - 60, 200, 20).build());
 			addRenderableWidget(Button.builder(microphoneLabel(), button -> {
 				int current = sources.indexOf(settings.microphoneSource);
 				settings.microphoneSource = sources.get((current + 1) % sources.size());
 				saveFailed = !settings.save();
 				button.setMessage(microphoneLabel());
-			}).bounds(width / 2 - 100, height / 2 - 6, 200, 20).build());
+			}).bounds(width / 2 - 100, height / 2 - 12, 200, 20).build());
 			addRenderableWidget(Button.builder(Component.translatable("voiceinject.keybinds"), button ->
 					minecraft.setScreen(new KeyBindsScreen(this, minecraft.options)))
-					.bounds(width / 2 - 100, height / 2 + 18, 98, 20).build());
+					.bounds(width / 2 - 100, height / 2 + 12, 98, 20).build());
 			addRenderableWidget(Button.builder(Component.translatable("voiceinject.hot.title"), button ->
 					minecraft.setScreen(new HotCommandScreen(this, settings)))
-					.bounds(width / 2 + 2, height / 2 + 18, 98, 20).build());
-			addRenderableWidget(Button.builder(Component.translatable("voiceinject.dm.title"), button ->
-					minecraft.setScreen(new DmScreen(this, settings)))
-					.bounds(width / 2 - 100, height / 2 + 42, 200, 20).build());
+					.bounds(width / 2 + 2, height / 2 + 12, 98, 20).build());
 			addRenderableWidget(Button.builder(Component.translatable("gui.done"), button -> onClose())
-					.bounds(width / 2 - 100, height / 2 + 82, 200, 20).build());
+					.bounds(width / 2 - 100, height / 2 + 58, 200, 20).build());
 		}
 		@Override public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
 			super.render(graphics, mouseX, mouseY, partialTick);
-			graphics.drawCenteredString(font, title, width / 2, height / 2 - 116, 0xFFFFFFFF);
+			graphics.drawCenteredString(font, title, width / 2, height / 2 - 100, 0xFFFFFFFF);
 			SpeechModel selected = settings.speechModel;
 			graphics.drawCenteredString(font, Component.translatable("voiceinject.model.sizes", selected.downloadSize(), selected.installedSize(), selected.memorySize()),
-					width / 2, height / 2 - 52, 0xFFCCCCCC);
-			// The model's strengths and costs, so players can choose before anything downloads.
-			String key = "voiceinject.model." + selected.name().toLowerCase(java.util.Locale.ROOT);
-			graphics.drawCenteredString(font, Component.translatable(key + ".pros"), width / 2, height / 2 - 41, 0xFF80FF80);
-			graphics.drawCenteredString(font, Component.translatable(key + ".cons"), width / 2, height / 2 - 30, 0xFFFF9090);
-			graphics.drawCenteredString(font, modelStatus(), width / 2, height / 2 - 19, 0xFFFFFFFF);
-			graphics.drawCenteredString(font, Component.translatable("voiceinject.settings.help"), width / 2, height / 2 + 66, 0xFFCCCCCC);
-			if (saveFailed) graphics.drawCenteredString(font, Component.translatable("voiceinject.settings.save_failed"), width / 2, height / 2 + 106, 0xFFFF5555);
+					width / 2, height / 2 - 36, 0xFFCCCCCC);
+			graphics.drawCenteredString(font, modelStatus(), width / 2, height / 2 - 25, 0xFFFFFFFF);
+			graphics.drawCenteredString(font, Component.translatable("voiceinject.settings.help"), width / 2, height / 2 + 40, 0xFFCCCCCC);
+			if (saveFailed) graphics.drawCenteredString(font, Component.translatable("voiceinject.settings.save_failed"), width / 2, height / 2 + 82, 0xFFFF5555);
 		}
 		@Override public void onClose() {
 			// After Okay the player returns here to watch the download; No leaves settings.
-			if (controller.offerDownload(minecraft, this, parent)) return;
-			minecraft.setScreen(parent);
-			// A newly chosen model loads now, not on the next recording.
-			if (minecraft.player != null) controller.speechToText.preload();
+			if (!controller.offerDownload(minecraft, this, parent)) minecraft.setScreen(parent);
 		}
 		@Override public boolean isPauseScreen() { return false; }
 	}
@@ -525,14 +367,6 @@ public final class Main implements ClientModInitializer {
 		@Override public boolean isPauseScreen() { return false; }
 	}
 
-	/** The current server's address, or "world:" and the world name in singleplayer; null outside a world. */
-	static String serverKey(Minecraft client) {
-		if (client.player == null) return null;
-		if (client.getCurrentServer() != null) return client.getCurrentServer().ip;
-		if (client.getSingleplayerServer() != null) return "world:" + client.getSingleplayerServer().getWorldData().getLevelName();
-		return null;
-	}
-
 	static Component modelName(SpeechModel model) {
 		return Component.translatable("voiceinject.model." + model.name().toLowerCase(java.util.Locale.ROOT));
 	}
@@ -543,97 +377,49 @@ public final class Main implements ClientModInitializer {
 		/** Every profile's name and slots, edited together: Save keeps all of them, Cancel none. */
 		private final List<String> names = new ArrayList<>();
 		private final List<List<String>> drafts = new ArrayList<>();
-		private final List<String> links = new ArrayList<>();
 		/** The profile shown, which becomes the active one on Save. */
 		private int current;
-		private int delayMin, delayMax;
-		private DelaySlider minSlider, maxSlider;
 		private Component error = Component.empty();
 		HotCommandScreen(Screen parent, Config settings) {
 			super(Component.translatable("voiceinject.hot.title"));
 			this.parent = parent;
 			this.settings = settings;
-			for (Config.Profile profile : settings.profiles) addProfile(profile.name(), profile.commands(), profile.link());
+			for (Config.Profile profile : settings.profiles) addProfile(profile.name(), profile.commands());
 			current = settings.profile;
-			delayMin = settings.delayMinTicks;
-			delayMax = settings.delayMaxTicks;
 		}
-		private void addProfile(String name, List<String> commands, String link) {
+		private void addProfile(String name, List<String> commands) {
 			List<String> slots = new ArrayList<>();
 			for (int i = 0; i < HotCommands.LIMIT; i++) slots.add(i < commands.size() ? commands.get(i) : "");
 			names.add(name);
 			drafts.add(slots);
-			links.add(link);
 		}
-		private int top() { return Math.max(46, height / 2 - 96); }
-
-		/** Picks a delay in ticks, shown in seconds; the two sliders keep min at or below max. */
-		private final class DelaySlider extends AbstractSliderButton {
-			private final boolean isMin;
-			DelaySlider(int x, int y, int width, boolean isMin) {
-				super(x, y, width, 20, Component.empty(), toValue(isMin ? delayMin : delayMax));
-				this.isMin = isMin;
-				updateMessage();
-			}
-			private static double toValue(int ticks) {
-				return (ticks - HotCommands.MIN_SPACING_LIMIT) / (double) (HotCommands.MAX_SPACING_LIMIT - HotCommands.MIN_SPACING_LIMIT);
-			}
-			private int ticks() {
-				return HotCommands.MIN_SPACING_LIMIT + (int) Math.round(value * (HotCommands.MAX_SPACING_LIMIT - HotCommands.MIN_SPACING_LIMIT));
-			}
-			@Override protected void updateMessage() {
-				setMessage(Component.translatable(isMin ? "voiceinject.delay.min" : "voiceinject.delay.max",
-						String.format(java.util.Locale.ROOT, "%.2f", ticks() / 20.0)));
-			}
-			@Override protected void applyValue() {
-				if (isMin) delayMin = ticks(); else delayMax = ticks();
-				DelaySlider other = isMin ? maxSlider : minSlider;
-				if (delayMin > delayMax && other != null) {
-					if (isMin) delayMax = delayMin; else delayMin = delayMax;
-					other.setValue(toValue(isMin ? delayMax : delayMin));
-				}
-			}
-		}
+		private int top() { return Math.max(52, height / 2 - 74); }
 		@Override protected void init() {
 			int fieldWidth = Math.min(360, width - 32);
 			int left = (width - fieldWidth) / 2;
 			int top = top();
-			int narrow = 44, cycle = 76, wide = fieldWidth - cycle - 3 * narrow - 16;
+			int wide = fieldWidth * 3 / 10, narrow = (fieldWidth - 2 * wide - 12) / 2;
 			addRenderableWidget(Button.builder(Component.translatable("voiceinject.profile", current + 1, names.size()), button -> {
 				current = (current + 1) % names.size();
 				rebuildWidgets();
-			}).bounds(left, top, cycle, 20).build());
-			EditBox name = new EditBox(font, left + cycle + 4, top, wide, 20, Component.translatable("voiceinject.profile.name"));
+			}).bounds(left, top, wide, 20).build());
+			EditBox name = new EditBox(font, left + wide + 4, top, wide, 20, Component.translatable("voiceinject.profile.name"));
 			name.setMaxLength(Config.NAME_LENGTH);
 			name.setValue(names.get(current));
 			name.setResponder(value -> names.set(current, value));
 			addRenderableWidget(name);
 			addRenderableWidget(Button.builder(Component.translatable("voiceinject.profile.new"), button -> {
-				addProfile(Config.profileName("", names.size()), List.of(), "");
+				addProfile(Config.profileName("", names.size()), List.of());
 				current = names.size() - 1;
 				rebuildWidgets();
-			}).bounds(left + cycle + wide + 8, top, narrow, 20).build());
+			}).bounds(left + 2 * wide + 8, top, narrow, 20).build());
 			Button delete = addRenderableWidget(Button.builder(Component.translatable("voiceinject.profile.delete"), button -> {
 				names.remove(current);
 				drafts.remove(current);
-				links.remove(current);
 				current = Math.min(current, names.size() - 1);
 				rebuildWidgets();
-			}).bounds(left + cycle + wide + narrow + 12, top, narrow, 20)
-					.tooltip(Tooltip.create(Component.translatable("voiceinject.profile.delete.tooltip"))).build());
+			}).bounds(left + 2 * wide + narrow + 12, top, narrow, 20).build());
 			delete.active = names.size() > 1;
-			String here = serverKey(minecraft);
-			String linked = links.get(current);
-			Button link = addRenderableWidget(Button.builder(Component.translatable(linked.isEmpty() ? "voiceinject.profile.link" : "voiceinject.profile.unlink"), button -> {
-				// One profile per server: linking here takes the link away from any other profile.
-				if (linked.isEmpty()) for (int i = 0; i < links.size(); i++) links.set(i, i == current ? here : links.get(i).equals(here) ? "" : links.get(i));
-				else links.set(current, "");
-				rebuildWidgets();
-			}).bounds(left + cycle + wide + 2 * narrow + 16, top, narrow, 20).tooltip(Tooltip.create(
-					!linked.isEmpty() ? Component.translatable("voiceinject.profile.linked", linked)
-					: here != null ? Component.translatable("voiceinject.profile.link.tooltip", here)
-					: Component.translatable("voiceinject.profile.link.unavailable"))).build());
-			link.active = !linked.isEmpty() || here != null;
 			for (int i = 0; i < HotCommands.LIMIT; i++) {
 				final int slot = i;
 				String draft = drafts.get(current).get(i);
@@ -641,10 +427,8 @@ public final class Main implements ClientModInitializer {
 						? Component.translatable("voiceinject.hot.empty", i + 1)
 						: Component.literal(font.plainSubstrByWidth(HotCommands.display(draft), fieldWidth - 16));
 				addRenderableWidget(Button.builder(label, button -> minecraft.setScreen(new HotCommandEditScreen(slot)))
-						.bounds(left, top + 24 + i * 22, fieldWidth, 20).build());
+						.bounds(left, top + 24 + i * 24, fieldWidth, 20).build());
 			}
-			minSlider = addRenderableWidget(new DelaySlider(left, top + 136, fieldWidth / 2 - 2, true));
-			maxSlider = addRenderableWidget(new DelaySlider(left + fieldWidth / 2 + 2, top + 136, fieldWidth / 2 - 2, false));
 			addRenderableWidget(Button.builder(Component.translatable("voiceinject.hot.save"), button -> {
 				List<Config.Profile> profiles = new ArrayList<>();
 				for (int i = 0; i < names.size(); i++) {
@@ -653,33 +437,28 @@ public final class Main implements ClientModInitializer {
 						error = Component.translatable("voiceinject.hot.invalid");
 						return;
 					}
-					profiles.add(new Config.Profile(Config.profileName(names.get(i), i), values, links.get(i)));
+					profiles.add(new Config.Profile(Config.profileName(names.get(i), i), values));
 				}
 				List<Config.Profile> previous = settings.profiles;
-				int previousProfile = settings.profile, previousMin = settings.delayMinTicks, previousMax = settings.delayMaxTicks;
+				int previousProfile = settings.profile;
 				settings.profiles = List.copyOf(profiles);
 				settings.profile = current;
-				settings.delayMinTicks = delayMin;
-				settings.delayMaxTicks = Math.max(delayMin, delayMax);
 				if (settings.save()) onClose();
 				else {
 					settings.profiles = previous;
 					settings.profile = previousProfile;
-					settings.delayMinTicks = previousMin;
-					settings.delayMaxTicks = previousMax;
 					error = Component.translatable("voiceinject.settings.save_failed");
 				}
-			}).bounds(width / 2 - 104, top + 160, 100, 20).build());
+			}).bounds(width / 2 - 104, top + 148, 100, 20).build());
 			addRenderableWidget(Button.builder(Component.translatable("gui.cancel"), button -> onClose())
-					.bounds(width / 2 + 4, top + 160, 100, 20).build());
+					.bounds(width / 2 + 4, top + 148, 100, 20).build());
 		}
 		@Override public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
 			super.render(graphics, mouseX, mouseY, partialTick);
 			graphics.drawCenteredString(font, title, width / 2, 8, 0xFFFFFFFF);
 			graphics.drawCenteredString(font, Component.translatable("voiceinject.hot.help"), width / 2, 22, 0xFFCCCCCC);
 			graphics.drawCenteredString(font, Component.translatable("voiceinject.hot.lines"), width / 2, 34, 0xFFCCCCCC);
-			if (!error.getString().isEmpty()) graphics.drawCenteredString(font, error, width / 2, top() + 184, 0xFFFF5555);
-			else if (delayMin < HotCommands.SAFE_SPACING_TICKS) graphics.drawCenteredString(font, Component.translatable("voiceinject.delay.warning"), width / 2, top() + 184, 0xFFFFFF55);
+			graphics.drawCenteredString(font, error, width / 2, top() + 172, 0xFFFF5555);
 		}
 		@Override public void onClose() { minecraft.setScreen(parent); }
 		@Override public boolean isPauseScreen() { return false; }
@@ -731,320 +510,6 @@ public final class Main implements ClientModInitializer {
 		}
 	}
 
-	/** Every conversation: list on the left, history on the right, a reply box below. */
-	public static final class DmScreen extends Screen {
-		private final Screen parent;
-		private final Config settings;
-		private String selected;
-		private String draft = "";
-		/** Lines scrolled up from the newest message. */
-		private int scroll;
-		private EditBox reply;
-		DmScreen(Screen parent, Config settings) {
-			super(Component.translatable("voiceinject.dm.title"));
-			this.parent = parent;
-			this.settings = settings;
-			if (controller.dmTarget != null && dms.get(controller.dmTarget) != null) selected = controller.dmTarget;
-		}
-		private DirectMessages.Conversation conversation() {
-			DirectMessages.Conversation found = dms.get(selected);
-			if (found == null && !dms.recent().isEmpty()) {
-				found = dms.recent().get(0);
-				selected = found.player;
-			}
-			return found;
-		}
-		@Override protected void init() {
-			DirectMessages.Conversation current = conversation();
-			if (current != null) current.unread = 0;
-			int y = 28;
-			for (DirectMessages.Conversation each : dms.recent()) {
-				if (y > height - 84) break;
-				Button button = addRenderableWidget(Button.builder(Component.literal(font.plainSubstrByWidth(
-						each.player + (each.unread > 0 ? " (" + each.unread + ")" : ""), 92)), b -> {
-					selected = each.player;
-					scroll = 0;
-					rebuildWidgets();
-				}).bounds(8, y, 100, 20).build());
-				button.active = each != current;
-				y += 22;
-			}
-			int panelRight = width - 8;
-			reply = new EditBox(font, 116, height - 52, panelRight - 116 - 54, 20, Component.translatable("voiceinject.dm.reply"));
-			reply.setMaxLength(HotCommands.COMMAND_LENGTH);
-			reply.setValue(draft);
-			reply.setResponder(value -> draft = value);
-			reply.setHint(Component.translatable("voiceinject.dm.reply.hint"));
-			reply.active = current != null;
-			addRenderableWidget(reply);
-			addRenderableWidget(Button.builder(Component.translatable("voiceinject.dm.send"), b -> send()).bounds(panelRight - 50, height - 52, 50, 20).build()).active = current != null;
-			int rowWidth = 96 + 60 + 60 + 70 + 60 + 16, x = (width - rowWidth) / 2;
-			addRenderableWidget(Button.builder(Component.translatable("voiceinject.dm.voice"), b -> {
-				controller.replyTo(current.player);
-				onClose();
-			}).bounds(x, height - 26, 96, 20).tooltip(Tooltip.create(Component.translatable("voiceinject.dm.voice.tooltip"))).build()).active = current != null;
-			addRenderableWidget(Button.builder(Component.translatable(current != null && current.muted ? "voiceinject.dm.unmute" : "voiceinject.dm.mute"), b -> {
-				current.muted = !current.muted;
-				rebuildWidgets();
-			}).bounds(x + 100, height - 26, 60, 20).tooltip(Tooltip.create(Component.translatable("voiceinject.dm.mute.tooltip"))).build()).active = current != null;
-			addRenderableWidget(Button.builder(Component.translatable("voiceinject.dm.close"), b -> {
-				dms.remove(current.player);
-				if (current.player.equalsIgnoreCase(controller.dmTarget)) controller.replyTo(null);
-				selected = null;
-				rebuildWidgets();
-			}).bounds(x + 164, height - 26, 60, 20).tooltip(Tooltip.create(Component.translatable("voiceinject.dm.close.tooltip"))).build()).active = current != null;
-			addRenderableWidget(Button.builder(Component.translatable("voiceinject.dm.settings"), b ->
-					minecraft.setScreen(new DmSettingsScreen(this, settings))).bounds(x + 228, height - 26, 70, 20).build());
-			addRenderableWidget(Button.builder(CommonComponents.GUI_DONE, b -> onClose()).bounds(x + 302, height - 26, 60, 20).build());
-		}
-		private void send() {
-			DirectMessages.Conversation current = conversation();
-			String text = draft.trim();
-			if (current == null || text.isEmpty()) return;
-			String command = HotCommands.fill(settings.dmReplyCommand, Map.of("player", current.player));
-			// The server's echo of the sent DM adds it to the conversation, so it is not added here.
-			if (controller.chat.sendAll(minecraft, HotCommands.forSpeechAll(command, text))) {
-				draft = "";
-				reply.setValue("");
-			}
-		}
-		@Override public boolean keyPressed(net.minecraft.client.input.KeyEvent event) {
-			if (reply != null && reply.isFocused() && (event.key() == InputConstants.KEY_RETURN || event.key() == InputConstants.KEY_NUMPADENTER)) {
-				send();
-				return true;
-			}
-			return super.keyPressed(event);
-		}
-		@Override public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
-			scroll = Math.max(0, scroll + (int) Math.signum(scrollY) * 3);
-			return true;
-		}
-		@Override public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
-			super.render(graphics, mouseX, mouseY, partialTick);
-			graphics.drawCenteredString(font, title, width / 2, 10, 0xFFFFFFFF);
-			int left = 116, top = 28, right = width - 8, bottom = height - 58;
-			graphics.fill(left, top, right, bottom, 0x80000000);
-			DirectMessages.Conversation current = conversation();
-			if (current == null) {
-				graphics.drawCenteredString(font, Component.translatable("voiceinject.dm.empty"), (left + right) / 2, (top + bottom) / 2 - 4, 0xFFAAAAAA);
-				return;
-			}
-			List<net.minecraft.util.FormattedCharSequence> lines = new ArrayList<>();
-			List<Integer> colors = new ArrayList<>();
-			for (DirectMessages.Message message : current.messages) {
-				String who = message.incoming() ? current.player : Component.translatable("voiceinject.dm.you").getString();
-				for (net.minecraft.util.FormattedCharSequence line : font.split(Component.literal(who + ": " + message.text()), right - left - 8)) {
-					lines.add(line);
-					colors.add(message.incoming() ? 0xFFFFFFFF : 0xFFAAAAAA);
-				}
-			}
-			int lineHeight = font.lineHeight + 1, visible = (bottom - top - 8) / lineHeight;
-			scroll = Math.min(scroll, Math.max(0, lines.size() - visible));
-			int end = lines.size() - scroll, start = Math.max(0, end - visible);
-			int y = bottom - 4 - (end - start) * lineHeight;
-			for (int i = start; i < end; i++) {
-				graphics.drawString(font, lines.get(i), left + 4, y, colors.get(i));
-				y += lineHeight;
-			}
-			if (current.muted) graphics.drawString(font, Component.translatable("voiceinject.dm.muted"), left + 4, top + 4, 0xFFFF9090);
-		}
-		@Override public void onClose() { minecraft.setScreen(parent); }
-		@Override public boolean isPauseScreen() { return false; }
-	}
-
-	/** History, panel and reply settings for DMs, and the formats that recognize them. */
-	public static final class DmSettingsScreen extends Screen {
-		private final Screen parent;
-		private final Config settings;
-		private String replyDraft;
-		private int formatPage;
-		private Component error = Component.empty();
-		DmSettingsScreen(Screen parent, Config settings) {
-			super(Component.translatable("voiceinject.dm.settings.title"));
-			this.parent = parent;
-			this.settings = settings;
-			this.replyDraft = settings.dmReplyCommand;
-		}
-		private int top() { return Math.max(24, height / 2 - 108); }
-		@Override protected void init() {
-			int left = width / 2 - 100, top = top();
-			addRenderableWidget(Button.builder(Component.translatable(settings.dmSaveHistory ? "voiceinject.dm.history.saved" : "voiceinject.dm.history.session"), b -> {
-				settings.dmSaveHistory = !settings.dmSaveHistory;
-				if (settings.dmSaveHistory) DmHistory.save(); else DmHistory.delete();
-				settings.save();
-				rebuildWidgets();
-			}).bounds(left, top, 98, 20).tooltip(Tooltip.create(Component.translatable("voiceinject.dm.history.tooltip"))).build());
-			addRenderableWidget(Button.builder(Component.translatable("voiceinject.dm.panel", Component.translatable("voiceinject.dm.panel." + settings.dmPanel.name().toLowerCase(java.util.Locale.ROOT))), b -> {
-				settings.dmPanel = DmPanel.values()[(settings.dmPanel.ordinal() + 1) % DmPanel.values().length];
-				settings.save();
-				rebuildWidgets();
-			}).bounds(left + 102, top, 98, 20).build());
-			EditBox reply = new EditBox(font, left, top + 36, 200, 20, Component.translatable("voiceinject.dm.reply_command"));
-			reply.setMaxLength(HotCommands.COMMAND_LENGTH);
-			reply.setValue(replyDraft);
-			reply.setResponder(value -> replyDraft = value);
-			addRenderableWidget(reply);
-			addRenderableWidget(Button.builder(Component.translatable("voiceinject.dm.format.open"), b ->
-					minecraft.setScreen(new DmFormatScreen(this, settings))).bounds(left, top + 62, 200, 20).build());
-			List<DirectMessages.Format> formats = settings.dmFormats;
-			formatPage = Math.min(formatPage, Math.max(0, (formats.size() - 1) / 3));
-			if (formats.size() > 3) addRenderableWidget(Button.builder(Component.translatable("voiceinject.dm.format.next"), b -> {
-				formatPage = (formatPage + 1) % ((formats.size() + 2) / 3);
-				rebuildWidgets();
-			}).bounds(left + 160, top + 84, 40, 16).build());
-			for (int i = formatPage * 3; i < Math.min(formats.size(), formatPage * 3 + 3); i++) {
-				DirectMessages.Format format = formats.get(i);
-				String label = Component.translatable(format.incoming() ? "voiceinject.dm.format.received" : "voiceinject.dm.format.sent").getString() + format.pattern();
-				addRenderableWidget(Button.builder(Component.literal(font.plainSubstrByWidth(label, 190)), b -> {
-					List<DirectMessages.Format> remaining = new ArrayList<>(settings.dmFormats);
-					remaining.remove(format);
-					settings.dmFormats = List.copyOf(remaining);
-					settings.save();
-					rebuildWidgets();
-				}).bounds(left, top + 102 + (i - formatPage * 3) * 22, 200, 20).tooltip(Tooltip.create(Component.literal(format.pattern() + "\n")
-						.append(Component.translatable("voiceinject.dm.format.remove")))).build());
-			}
-			addRenderableWidget(Button.builder(Component.translatable("voiceinject.dm.format.reset"), b -> {
-				settings.dmFormats = DirectMessages.DEFAULT_FORMATS;
-				settings.save();
-				rebuildWidgets();
-			}).bounds(left, top + 172, 98, 20).build());
-			addRenderableWidget(Button.builder(CommonComponents.GUI_DONE, b -> onClose()).bounds(left + 102, top + 172, 98, 20).build());
-		}
-		@Override public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
-			super.render(graphics, mouseX, mouseY, partialTick);
-			int top = top();
-			graphics.drawCenteredString(font, title, width / 2, top - 14, 0xFFFFFFFF);
-			graphics.drawString(font, Component.translatable("voiceinject.dm.reply_command"), width / 2 - 100, top + 26, 0xFFCCCCCC);
-			graphics.drawString(font, Component.translatable("voiceinject.dm.format.saved", settings.dmFormats.size()), width / 2 - 100, top + 88, 0xFFCCCCCC);
-			graphics.drawCenteredString(font, error, width / 2, top + 196, 0xFFFF5555);
-		}
-		@Override public void onClose() {
-			String reply = replyDraft.trim();
-			if (!Config.validReply(reply)) {
-				error = Component.translatable("voiceinject.dm.reply_command.invalid");
-				return;
-			}
-			settings.dmReplyCommand = reply;
-			settings.save();
-			minecraft.setScreen(parent);
-		}
-		@Override public boolean isPauseScreen() { return false; }
-	}
-
-	/**
-	 * Builds a DM format from a message already received: pick the message, click the sender's name, then the
-	 * first word of the message. The pattern can then be edited, and is tested live against recent messages.
-	 */
-	public static final class DmFormatScreen extends Screen {
-		private final Screen parent;
-		private final Config settings;
-		private String line;
-		private int nameStart = -1, nameEnd = -1, messageStart = -1;
-		private boolean incoming = true;
-		private String pattern = "";
-		private EditBox patternBox;
-		DmFormatScreen(Screen parent, Config settings) {
-			super(Component.translatable("voiceinject.dm.format.title"));
-			this.parent = parent;
-			this.settings = settings;
-		}
-		@Override protected void init() {
-			int fieldWidth = Math.min(360, width - 32), left = (width - fieldWidth) / 2;
-			if (line == null) {
-				List<String> lines = dms.recentLines();
-				int count = Math.min(lines.size(), Math.max(1, (height - 140) / 22));
-				for (int i = 0; i < count; i++) {
-					String each = lines.get(lines.size() - count + i);
-					addRenderableWidget(Button.builder(Component.literal(font.plainSubstrByWidth(each, fieldWidth - 8)), b -> {
-						line = each;
-						nameStart = nameEnd = messageStart = -1;
-						rebuildWidgets();
-					}).bounds(left, 40 + i * 22, fieldWidth, 20).build());
-				}
-			} else {
-				int x = left, y = 40;
-				for (int[] token : DirectMessages.tokens(line)) {
-					String word = line.substring(token[0], token[1]);
-					int buttonWidth = Math.min(fieldWidth, font.width(word) + 8);
-					if (x + buttonWidth > left + fieldWidth) { x = left; y += 20; }
-					if (y > height - 130) break;
-					Button button = addRenderableWidget(Button.builder(Component.literal(word), b -> pick(token)).bounds(x, y, buttonWidth, 18).build());
-					button.active = !(token[0] <= nameStart && nameEnd <= token[1]) && token[0] != messageStart;
-					x += buttonWidth + 2;
-				}
-				addRenderableWidget(Button.builder(Component.translatable("voiceinject.dm.format.other"), b -> {
-					line = null;
-					rebuildWidgets();
-				}).bounds(left, height - 104, 100, 20).build());
-				addRenderableWidget(Button.builder(Component.translatable("voiceinject.dm.format.restart"), b -> {
-					nameStart = nameEnd = messageStart = -1;
-					rebuildWidgets();
-				}).bounds(left + 104, height - 104, 80, 20).build());
-			}
-			addRenderableWidget(Button.builder(Component.translatable(incoming ? "voiceinject.dm.format.incoming" : "voiceinject.dm.format.outgoing"), b -> {
-				incoming = !incoming;
-				rebuildWidgets();
-			}).bounds(left + fieldWidth - 120, height - 104, 120, 20).tooltip(Tooltip.create(Component.translatable("voiceinject.dm.format.direction.tooltip"))).build());
-			patternBox = new EditBox(font, left, height - 78, fieldWidth, 20, Component.translatable("voiceinject.dm.format.pattern"));
-			patternBox.setMaxLength(512);
-			patternBox.setValue(pattern);
-			patternBox.setResponder(value -> pattern = value);
-			patternBox.setHint(Component.translatable("voiceinject.dm.format.pattern.hint"));
-			addRenderableWidget(patternBox);
-			addRenderableWidget(Button.builder(Component.translatable("voiceinject.dm.format.save"), b -> {
-				DirectMessages.Format format = DirectMessages.Format.of(pattern, incoming);
-				if (format == null) return;
-				List<DirectMessages.Format> formats = new ArrayList<>(settings.dmFormats);
-				formats.add(format);
-				settings.dmFormats = List.copyOf(formats);
-				settings.save();
-				onClose();
-			}).bounds(width / 2 - 104, height - 26, 100, 20).build());
-			addRenderableWidget(Button.builder(CommonComponents.GUI_BACK, b -> onClose()).bounds(width / 2 + 4, height - 26, 100, 20).build());
-		}
-		/** First click marks the player's name, the second the first word of the message. */
-		private void pick(int[] token) {
-			if (nameStart < 0) {
-				int[] name = DirectMessages.nameIn(line, token);
-				if (name == null) return;
-				nameStart = name[0];
-				nameEnd = name[1];
-			} else {
-				messageStart = token[0];
-				String built = DirectMessages.buildPattern(line, nameStart, nameEnd, messageStart);
-				if (built == null) messageStart = -1;
-				else pattern = built;
-			}
-			rebuildWidgets();
-		}
-		@Override public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
-			super.render(graphics, mouseX, mouseY, partialTick);
-			graphics.drawCenteredString(font, title, width / 2, 8, 0xFFFFFFFF);
-			String step = line == null ? (dms.recentLines().isEmpty() ? "voiceinject.dm.format.step.none" : "voiceinject.dm.format.step.pick")
-					: nameStart < 0 ? "voiceinject.dm.format.step.name" : messageStart < 0 ? "voiceinject.dm.format.step.message" : "voiceinject.dm.format.step.check";
-			graphics.drawCenteredString(font, Component.translatable(step), width / 2, 24, 0xFFCCCCCC);
-			String problem = DirectMessages.problem(pattern);
-			Component status;
-			int color;
-			if (problem != null) {
-				status = Component.translatable("voiceinject.dm.format.problem." + problem);
-				color = 0xFFFF5555;
-			} else {
-				DirectMessages.Format format = DirectMessages.Format.of(pattern, incoming);
-				long matches = dms.recentLines().stream().filter(each -> DirectMessages.parse(each, List.of(format)) != null).count();
-				DirectMessages.Parsed sample = line == null ? null : DirectMessages.parse(line, List.of(format));
-				status = sample != null
-						? Component.translatable("voiceinject.dm.format.match", sample.player(), sample.message(), matches, dms.recentLines().size())
-						: Component.translatable(line == null ? "voiceinject.dm.format.count" : "voiceinject.dm.format.nomatch", matches, dms.recentLines().size());
-				color = sample != null ? 0xFF80FF80 : 0xFFFFFF55;
-			}
-			graphics.drawCenteredString(font, Component.literal(font.plainSubstrByWidth(status.getString(), width - 16)), width / 2, height - 52, color);
-		}
-		@Override public void onClose() { minecraft.setScreen(parent); }
-		@Override public boolean isPauseScreen() { return false; }
-	}
-
 	public static final class Keybinds {
 		public static KeyMapping.Category category;
 		public static KeyMapping record;
@@ -1053,10 +518,6 @@ public final class Main implements ClientModInitializer {
 		public static KeyMapping cycleHotCommand;
 		public static KeyMapping sendHotCommand;
 		public static KeyMapping cycleProfile;
-		public static KeyMapping editPrediction;
-		public static KeyMapping openDms;
-		/** Sends hot command 1 to 5 directly; unbound by default. */
-		public static final KeyMapping[] hotCommandKeys = new KeyMapping[HotCommands.LIMIT];
 
 		private Keybinds() {
 		}
@@ -1079,14 +540,6 @@ public final class Main implements ClientModInitializer {
 			// Unbound by default: most players switch profiles in the Hot commands menu.
 			cycleProfile = KeyBindingHelper.registerKeyBinding(new KeyMapping("key.voiceinject.cycle_profile",
 					InputConstants.Type.KEYSYM, InputConstants.UNKNOWN.getValue(), category));
-			for (int i = 0; i < hotCommandKeys.length; i++) {
-				hotCommandKeys[i] = KeyBindingHelper.registerKeyBinding(new KeyMapping("key.voiceinject.hot_command_" + (i + 1),
-						InputConstants.Type.KEYSYM, InputConstants.UNKNOWN.getValue(), category));
-			}
-			editPrediction = KeyBindingHelper.registerKeyBinding(new KeyMapping("key.voiceinject.edit_prediction",
-					InputConstants.Type.KEYSYM, InputConstants.KEY_N, category));
-			openDms = KeyBindingHelper.registerKeyBinding(new KeyMapping("key.voiceinject.open_dms",
-					InputConstants.Type.KEYSYM, InputConstants.KEY_J, category));
 
 			record = KeyBindingHelper.registerKeyBinding(new KeyMapping(
 					"key.voiceinject.record",
@@ -1120,8 +573,7 @@ public final class Main implements ClientModInitializer {
 		private final Config config;
 		private final AtomicBoolean recording = new AtomicBoolean();
 		private final AtomicInteger session = new AtomicInteger();
-		/** Bytes and loudest sample of the current recording, for the length cap and the log; the audio itself goes to the listener. */
-		private volatile int captured, peak;
+		private final ByteArrayOutputStream buffer = new ByteArrayOutputStream();
 		private volatile TargetDataLine line;
 		private volatile Process pulseProcess;
 		private volatile InputStream pulseStream;
@@ -1132,8 +584,6 @@ public final class Main implements ClientModInitializer {
 		public MicrophoneCapture(Config config) { this.config = config; }
 		public boolean isRecording() { return recording.get(); }
 		public void warmUp() { /* The stream is opened only while recording. */ }
-		/** Last result of {@link #availableSources}, so starting a recording need not run pactl. */
-		private static volatile List<String> knownSources;
 		public static List<String> availableSources() {
 			List<String> sources = new ArrayList<>();
 			sources.add("@DEFAULT_SOURCE@");
@@ -1153,8 +603,6 @@ public final class Main implements ClientModInitializer {
 							.map(columns -> columns[1]).filter(source -> !sources.contains(source))
 							.forEach(sources::add);
 				}
-				// Only a complete listing is cached; a failed one would hide the saved microphone.
-				knownSources = List.copyOf(sources);
 			} catch (IOException e) {
 				LOGGER.debug("PulseAudio source listing unavailable", e);
 			} catch (InterruptedException e) {
@@ -1165,8 +613,9 @@ public final class Main implements ClientModInitializer {
 		/** Starts recording; each captured chunk also goes to {@code listener}, on the microphone thread. */
 		public boolean start(java.util.function.Consumer<AudioClip> listener) {
 			if (!recording.compareAndSet(false, true)) return false;
-			captured = 0;
-			peak = 0;
+			synchronized (buffer) {
+				buffer.reset();
+			}
 			TargetDataLine opened = null;
 			InputStream input = null;
 			Process process = null;
@@ -1177,8 +626,7 @@ public final class Main implements ClientModInitializer {
 						process = new ProcessBuilder("parec",
 								"--device=" + source,
 								"--client-name=voiceinject", "--stream-name=Minecraft voice recognition",
-								// Without a latency the sound server sends 2 s fragments and drops the last one on stop.
-								"--rate=16000", "--format=s16le", "--channels=1", "--raw", "--latency-msec=50")
+								"--rate=16000", "--format=s16le", "--channels=1", "--raw")
 								.redirectError(ProcessBuilder.Redirect.DISCARD).start();
 						input = process.getInputStream();
 						// No wait for parec here: that froze the game for 100 ms per recording. The capture thread
@@ -1245,12 +693,16 @@ public final class Main implements ClientModInitializer {
 				if (pulseProcess == currentProcess) pulseProcess = null;
 			}
 			worker = null;
-			LOGGER.info("Microphone recording stopped ({} bytes at {} Hz, peak {})", captured, (int) sampleRate, peak);
-			return CompletableFuture.completedFuture(new AudioClip(new byte[0], sampleRate));
+			byte[] pcm;
+			synchronized (buffer) { pcm = buffer.toByteArray(); }
+			LOGGER.info("Microphone recording stopped ({} bytes at {} Hz, peak {})",
+					pcm.length, (int) sampleRate, peakAmplitude(pcm));
+			return CompletableFuture.completedFuture(new AudioClip(pcm, sampleRate));
 		}
 		public boolean hasCompletedRecording() { return false; }
 		public void discard() {
 			if (recording.get()) stop();
+			synchronized (buffer) { buffer.reset(); }
 		}
 		public void close() { discard(); }
 
@@ -1285,11 +737,12 @@ public final class Main implements ClientModInitializer {
 					}
 					heard = true;
 					int whole = (carry + count) & ~1;
-					if (session.get() != id || captured >= maximum) break;
-					int kept = Math.min(whole, maximum - captured);
-					captured += kept;
-					peak = Math.max(peak, peakAmplitude(chunk, kept));
-					if (kept > 0) listener.accept(new AudioClip(java.util.Arrays.copyOf(chunk, kept), rate));
+					synchronized (buffer) {
+						if (session.get() != id || buffer.size() >= maximum) break;
+						int kept = Math.min(whole, maximum - buffer.size());
+						buffer.write(chunk, 0, kept);
+						if (kept > 0) listener.accept(new AudioClip(java.util.Arrays.copyOf(chunk, kept), rate));
+					}
 					carry = carry + count - whole;
 					if (carry == 1) chunk[0] = chunk[whole];
 				}
@@ -1309,15 +762,14 @@ public final class Main implements ClientModInitializer {
 			if (requested == null || requested.isBlank() || requested.equals("@DEFAULT_SOURCE@")) {
 				return "@DEFAULT_SOURCE@";
 			}
-			List<String> known = knownSources;
-			if ((known != null ? known : availableSources()).contains(requested)) return requested;
+			if (availableSources().contains(requested)) return requested;
 			LOGGER.warn("Saved microphone source '{}' is unavailable on this computer; using the system default", requested);
 			return "@DEFAULT_SOURCE@";
 		}
 
-		private static int peakAmplitude(byte[] pcm, int length) {
+		private static int peakAmplitude(byte[] pcm) {
 			int peak = 0;
-			for (int i = 0; i + 1 < length; i += 2) {
+			for (int i = 0; i + 1 < pcm.length; i += 2) {
 				int sample = Math.abs((short) ((pcm[i] & 0xff) | (pcm[i + 1] << 8)));
 				if (sample > peak) peak = sample;
 			}
@@ -1387,8 +839,6 @@ public final class Main implements ClientModInitializer {
 		Progress progress(SpeechModel selected) { return downloads.get(selected); }
 		boolean failed(SpeechModel selected) { return failed.contains(selected); }
 		boolean installed(SpeechModel selected) { return modelReady(selected); }
-		/** Whether the selected model is in memory, so recording starts decoding at once. */
-		boolean loaded() { return model != null && loadedModel == config.speechModel; }
 
 		static final class ModelUnavailableException extends Exception {
 			final SpeechModel speechModel;
@@ -1421,14 +871,6 @@ public final class Main implements ClientModInitializer {
 				} finally {
 					downloads.remove(selected);
 				}
-				// The player was told to record again when it finishes, so say when that is.
-				boolean ok = !failed.contains(selected);
-				Minecraft client = Minecraft.getInstance();
-				client.execute(() -> {
-					if (client.player == null) return;
-					VoiceController.showStatus(client, Component.translatable(ok ? "voiceinject.model_ready" : "voiceinject.model_failed", modelName(selected)));
-					if (ok) preload();
-				});
 			});
 		}
 
@@ -1459,9 +901,6 @@ public final class Main implements ClientModInitializer {
 		final class Recognition implements java.util.function.Consumer<MicrophoneCapture.AudioClip> {
 			private Recognizer recognizer;
 			private Exception failure;
-			/** Words heard so far, shown while recording; written on the recognition thread. */
-			private volatile String partial = "";
-			String partial() { return partial; }
 
 			private Recognition(Exception failure) { this.failure = failure; }
 
@@ -1482,10 +921,6 @@ public final class Main implements ClientModInitializer {
 					try {
 						byte[] sixteenKhz = to16kHz(chunk.pcm(), chunk.sampleRate());
 						recognizer.acceptWaveForm(sixteenKhz, sixteenKhz.length);
-						// Measured at well under a millisecond, so it is refreshed with every chunk.
-						JsonElement parsed = JsonParser.parseString(recognizer.getPartialResult());
-						JsonElement text = parsed.isJsonObject() ? parsed.getAsJsonObject().get("partial") : null;
-						if (text != null && text.isJsonPrimitive()) partial = text.getAsString();
 					} catch (RuntimeException e) {
 						failure = e;
 						close();
@@ -1503,8 +938,7 @@ public final class Main implements ClientModInitializer {
 						LOGGER.info("Speech recognition finished with {} predictions", text.size());
 						return text;
 					} finally {
-						// Freeing the decoder takes 5-7 ms; queued so the result is not held back by it.
-						executor.execute(this::close);
+						close();
 					}
 				}, executor);
 			}
@@ -1545,16 +979,6 @@ public final class Main implements ClientModInitializer {
 			loadedModel = selected;
 			LOGGER.info("Vosk model loaded: {}", selected);
 			return model;
-		}
-
-		/** Loads the selected model in the background if voice input is on and the model is installed. */
-		void preload() {
-			SpeechModel selected = config.speechModel;
-			if (!config.speechEnabled || !modelReady(selected)) return;
-			executor.execute(() -> {
-				try { ensureModel(selected); }
-				catch (Exception e) { LOGGER.warn("Could not preload {} Vosk model", selected, e); }
-			});
 		}
 
 		/** Frees the loaded model, for example after leaving a world. Runs after any transcription in progress. */
@@ -1744,8 +1168,6 @@ public final class Main implements ClientModInitializer {
 
 	/** Sends recognized text as the local player. */
 	public static final class ChatInjector {
-		private final Config config;
-		public ChatInjector(Config config) { this.config = config; }
 		private final java.util.ArrayDeque<String> queued = new java.util.ArrayDeque<>();
 		private final java.util.Random random = new java.util.Random();
 		private int wait;
@@ -1789,14 +1211,14 @@ public final class Main implements ClientModInitializer {
 					return false;
 				}
 			}
-			if (!HotCommands.safeToSend(spam, messages.size(), config.delayMinTicks)) {
+			if (!HotCommands.safeToSend(spam, messages.size())) {
 				client.gui.setOverlayMessage(Component.translatable("voiceinject.slow_down"), false);
 				return false;
 			}
 			queued.clear();
 			if (!send(client, messages.get(0))) return false;
 			queued.addAll(messages.subList(1, messages.size()));
-			wait = HotCommands.spacingTicks(random, config.delayMinTicks, config.delayMaxTicks);
+			wait = HotCommands.spacingTicks(random);
 			return true;
 		}
 
@@ -1805,7 +1227,7 @@ public final class Main implements ClientModInitializer {
 			if (spam > 0) spam--;
 			if (queued.isEmpty() || --wait > 0) return;
 			if (!send(client, queued.poll())) queued.clear();
-			wait = HotCommands.spacingTicks(random, config.delayMinTicks, config.delayMaxTicks);
+			wait = HotCommands.spacingTicks(random);
 		}
 
 		/** Drops waiting messages, for example after leaving a world. */
@@ -1829,8 +1251,6 @@ public final class Main implements ClientModInitializer {
 		private int selected;
 		private int announcedSelection = -1;
 		private int hotCommand = -1;
-		/** The conversation recordings reply to, chosen with C after the hot commands; null for none. */
-		private String dmTarget;
 		private int session;
 		private int transcription;
 		/** The transcription whose result is still on its way; H waits for it. Stale once transcription moves on. */
@@ -1858,30 +1278,19 @@ public final class Main implements ClientModInitializer {
 				return;
 			}
 			if (client.player == null || connection != client.player.connection) {
-				// Leaving a world frees the model's memory; switching servers keeps it loaded.
-				if (connection != null && client.player == null) speechToText.unload();
-				if (connection != null) {
-					// Leaving a server: keep DM history only if the player chose to save it.
-					if (config.dmSaveHistory) DmHistory.save();
-					else dms.clear();
-				}
+				// Leaving a world frees the model's memory; the next recording loads it again.
+				if (connection != null) speechToText.unload();
 				connection = client.player == null ? null : client.player.connection;
 				session++;
 				transcription++;
 				pending = List.of();
 				announcedSelection = -1;
 				hotCommand = -1;
-				dmTarget = null;
 				holdWasDown = false;
 				chat.clear();
 				microphone.close();
 				cancelRecognition();
-				if (client.player != null) {
-					selectLinkedProfile(client);
-					microphone.warmUp();
-					// Load the model on joining, so the first recording does not wait for it.
-					speechToText.preload();
-				}
+				if (client.player != null) microphone.warmUp();
 				drainClicks();
 				return;
 			}
@@ -1893,7 +1302,6 @@ public final class Main implements ClientModInitializer {
 					pending = List.of();
 					announcedSelection = -1;
 					hotCommand = -1;
-					dmTarget = null;
 					microphone.discard();
 					cancelRecognition();
 					holdWasDown = false;
@@ -1907,41 +1315,30 @@ public final class Main implements ClientModInitializer {
 			if (microphone.hasCompletedRecording()) { finishSession(client); return; }
 			while (Keybinds.cycleHotCommand.consumeClick()) {
 				if (client.screen == null) {
-					cycleTarget();
-					client.gui.setOverlayMessage(Component.translatable("voiceinject.hot.selected", targetLabel()), false);
-				}
-			}
-			while (Keybinds.openDms.consumeClick()) {
-				if (client.screen == null) {
-					client.setScreen(new DmScreen(null, config));
-					drainClicks();
-					return;
+					hotCommand = HotCommands.next(hotCommand, config.hotCommands());
+					client.gui.setOverlayMessage(Component.translatable("voiceinject.hot.selected",
+							hotCommand < 0 ? Component.translatable("voiceinject.hot.normal") : Component.literal(HotCommands.display(selectedCommand()))), false);
 				}
 			}
 			while (Keybinds.cycleProfile.consumeClick()) {
 				if (client.screen == null) {
 					config.profile = (config.profile + 1) % config.profiles.size();
 					hotCommand = -1;
-					dmTarget = null;
 					config.save();
 					client.gui.setOverlayMessage(Component.translatable("voiceinject.profile.selected",
 							config.profiles.get(config.profile).name()), false);
 				}
 			}
 			while (Keybinds.sendHotCommand.consumeClick()) {
-				if (client.screen == null && hotCommand >= 0 && sendSelected(client)) {
+				if (client.screen == null && !microphone.isRecording() && pending.isEmpty() && hotCommand >= 0
+						&& awaitedTranscription != transcription) {
+					if (selectedCommand().contains("{text}")) {
+						client.gui.setOverlayMessage(Component.translatable("voiceinject.hot.record"), false);
+					} else {
+						if (chat.sendAll(client, HotCommands.split(selectedCommand()))) client.gui.setOverlayMessage(Component.translatable("voiceinject.hot.sent"), false);
+					}
 					while (Keybinds.sendHotCommand.consumeClick()) {}
 					break;
-				}
-			}
-			for (int i = 0; i < Keybinds.hotCommandKeys.length; i++) {
-				while (Keybinds.hotCommandKeys[i].consumeClick()) {
-					if (client.screen != null || i >= config.hotCommands().size()) continue;
-					// A slot key selects its command, then sends it like H; one with {text} waits for a recording.
-					hotCommand = i;
-					dmTarget = null;
-					if (!sendSelected(client)) client.gui.setOverlayMessage(Component.translatable("voiceinject.hot.selected",
-							Component.literal(HotCommands.display(selectedCommand()))), false);
 				}
 			}
 
@@ -1949,20 +1346,6 @@ public final class Main implements ClientModInitializer {
 				if (!pending.isEmpty() && client.screen == null) {
 					selected = (selected + 1) % (pending.size() + 1);
 				}
-			}
-			while (Keybinds.editPrediction.consumeClick()) {
-				if (pending.isEmpty() || selected >= pending.size() || client.screen != null) continue;
-				List<String> messages = HotCommands.forSpeechAll(filledCommand(), pending.get(selected));
-				if (messages.size() != 1) {
-					client.gui.setOverlayMessage(Component.translatable("voiceinject.edit.single"), false);
-					continue;
-				}
-				pending = List.of();
-				announcedSelection = -1;
-				client.gui.setOverlayMessage(Component.empty(), false);
-				client.setScreen(new ChatScreen(messages.get(0), false));
-				drainClicks();
-				return;
 			}
 			if (!pending.isEmpty()) showPreview(client);
 
@@ -1979,7 +1362,7 @@ public final class Main implements ClientModInitializer {
 		 */
 		private static boolean ignoreConflictingKeys(Minecraft client) {
 			boolean recordBlocked = false;
-			for (KeyMapping key : allKeys()) {
+			for (KeyMapping key : new KeyMapping[] {Keybinds.record, Keybinds.cycleAlternative, Keybinds.cycleHotCommand, Keybinds.sendHotCommand, Keybinds.cycleProfile}) {
 				KeyMapping other = Keybinds.modConflict(client, key);
 				if (other == null) continue;
 				recordBlocked |= key == Keybinds.record;
@@ -1993,105 +1376,13 @@ public final class Main implements ClientModInitializer {
 			return recordBlocked;
 		}
 
-		/** VoiceInject's action keys, which give way to another mod using the same key. */
-		private static KeyMapping[] allKeys() {
-			List<KeyMapping> keys = new ArrayList<>(List.of(Keybinds.record, Keybinds.cycleAlternative, Keybinds.cycleHotCommand,
-					Keybinds.sendHotCommand, Keybinds.cycleProfile, Keybinds.editPrediction, Keybinds.openDms));
-			keys.addAll(List.of(Keybinds.hotCommandKeys));
-			return keys.toArray(KeyMapping[]::new);
-		}
-
 		private void cancelRecognition() {
 			if (recognition != null) recognition.cancel();
 			recognition = null;
 		}
 
-		/** C order: each hot command, then each conversation (most recent first), then normal chat. */
-		private void cycleTarget() {
-			List<String> players = dms.recent().stream().map(conversation -> conversation.player).toList();
-			int size = config.hotCommands().size();
-			if (dmTarget != null) {
-				int index = players.indexOf(dmTarget);
-				dmTarget = index >= 0 && index + 1 < players.size() ? players.get(index + 1) : null;
-			} else if (hotCommand >= 0 && hotCommand + 1 < size) {
-				hotCommand++;
-			} else {
-				boolean fromNormal = hotCommand < 0;
-				hotCommand = fromNormal && size > 0 ? 0 : -1;
-				if (hotCommand < 0 && !players.isEmpty()) dmTarget = players.get(0);
-			}
-		}
-
-		/** What C has selected, for the action bar. */
-		Component targetLabel() {
-			if (dmTarget != null) return Component.translatable("voiceinject.dm.target", dmTarget);
-			return hotCommand < 0 ? Component.translatable("voiceinject.hot.normal") : Component.literal(HotCommands.display(selectedCommand()));
-		}
-
-		/** Records a DM; a new incoming one shows the DM panel for a few seconds. */
-		void onDirectMessage(String player, boolean incoming, String text) {
-			dms.add(player, incoming, text, System.currentTimeMillis());
-		}
-
-		/** Opens a conversation's replies to recordings, as if chosen with C. */
-		void replyTo(String player) {
-			hotCommand = -1;
-			dmTarget = player;
-		}
-
-		/** Shows a hint and returns true when a command still has {reply} because no one has messaged yet. */
-		private static boolean missingReply(Minecraft client, String command) {
-			if (!command.contains("{reply}")) return false;
-			client.gui.setOverlayMessage(Component.translatable("voiceinject.dm.no_reply"), false);
-			return true;
-		}
-
 		private String selectedCommand() {
-			if (dmTarget != null) return HotCommands.fill(config.dmReplyCommand, Map.of("player", dmTarget));
 			return hotCommand >= 0 && hotCommand < config.hotCommands().size() ? config.hotCommands().get(hotCommand) : "";
-		}
-
-		/** The selected command with {name}, {pos}, {x}, {y} and {z} filled in from the player right now. */
-		private String filledCommand() {
-			Minecraft client = Minecraft.getInstance();
-			if (client.player == null) return selectedCommand();
-			var block = client.player.blockPosition();
-			Map<String, String> values = new java.util.LinkedHashMap<>();
-			values.put("name", client.getUser().getName());
-			values.put("reply", dms.lastSender);
-			values.put("pos", block.getX() + " " + block.getY() + " " + block.getZ());
-			values.put("x", String.valueOf(block.getX()));
-			values.put("y", String.valueOf(block.getY()));
-			values.put("z", String.valueOf(block.getZ()));
-			return HotCommands.fill(selectedCommand(), values);
-		}
-
-		/**
-		 * Sends the selected hot command as saved, if nothing else is in progress. Returns false when it was not
-		 * sent; one with {text} only shows a hint, since it needs a recording.
-		 */
-		private boolean sendSelected(Minecraft client) {
-			if (microphone.isRecording() || !pending.isEmpty() || awaitedTranscription == transcription) return false;
-			if (selectedCommand().contains("{text}")) {
-				client.gui.setOverlayMessage(Component.translatable("voiceinject.hot.record"), false);
-				return false;
-			}
-			if (missingReply(client, filledCommand())) return true;
-			if (chat.sendAll(client, HotCommands.split(filledCommand()))) client.gui.setOverlayMessage(Component.translatable("voiceinject.hot.sent"), false);
-			return true;
-		}
-
-		/** Activates the profile linked to this server or world, if there is one. */
-		private void selectLinkedProfile(Minecraft client) {
-			String here = serverKey(client);
-			if (here == null) return;
-			for (int i = 0; i < config.profiles.size(); i++) {
-				if (!here.equals(config.profiles.get(i).link()) || i == config.profile) continue;
-				config.profile = i;
-				config.save();
-				client.gui.setOverlayMessage(Component.translatable("voiceinject.profile.selected", config.profiles.get(i).name()), false);
-				return;
-			}
 		}
 
 		/** Opens the download consent screen if the selected model is missing; returns whether it did. */
@@ -2140,8 +1431,7 @@ public final class Main implements ClientModInitializer {
 					continue;
 				}
 				if (!pending.isEmpty()) {
-					if (selected < pending.size() && (missingReply(client, filledCommand())
-							|| !chat.sendAll(client, HotCommands.forSpeechAll(filledCommand(), pending.get(selected))))) {
+					if (selected < pending.size() && !chat.sendAll(client, HotCommands.forSpeechAll(selectedCommand(), pending.get(selected)))) {
 						drainClicks();
 						return;
 					}
@@ -2163,7 +1453,7 @@ public final class Main implements ClientModInitializer {
 		/** The prediction being reviewed, one command per line, or null when there is none. */
 		Component preview() {
 			if (pending.isEmpty()) return null;
-			List<String> messages = selected < pending.size() ? HotCommands.forSpeechAll(filledCommand(), pending.get(selected)) : List.of();
+			List<String> messages = selected < pending.size() ? HotCommands.forSpeechAll(selectedCommand(), pending.get(selected)) : List.of();
 			if (messages.stream().anyMatch(message -> message.trim().length() > 256)) {
 				return Component.translatable("voiceinject.hot.preview_too_long");
 			}
@@ -2172,67 +1462,25 @@ public final class Main implements ClientModInitializer {
 					selected + 1, pending.size() + 1,
 					option,
 					Keybinds.cycleAlternative.getTranslatedKeyMessage(),
-					Keybinds.record.getTranslatedKeyMessage(),
-					Keybinds.editPrediction.getTranslatedKeyMessage());
+					Keybinds.record.getTranslatedKeyMessage());
 		}
 
-		/** The HUD draws the preview itself; this only copies the first prediction of a recording to chat. */
+		/** The HUD draws the preview itself; this only repeats a newly selected prediction in chat. */
 		private void showPreview(Minecraft client) {
 			if (announcedSelection != selected) {
-				// Only the first prediction goes to chat; the HUD shows the current one, and cycling would flood chat.
-				if (announcedSelection < 0) client.player.displayClientMessage(preview(), false);
 				announcedSelection = selected;
-			}
-		}
-
-		/**
-		 * Draws up to three recent conversations at the right edge, each with its unread count and last two
-		 * messages. In Auto mode it shows for ten seconds after a DM, and while replies go to a conversation.
-		 */
-		void renderDirectMessages(GuiGraphics graphics, Minecraft client) {
-			if (config.dmPanel == DmPanel.OFF || client.player == null || client.options.hideGui || client.screen instanceof DmScreen) return;
-			List<DirectMessages.Conversation> shown = dms.recent().stream().limit(3).toList();
-			if (shown.isEmpty()) return;
-			boolean recent = System.currentTimeMillis() - shown.get(0).lastActivity < 10_000;
-			if (config.dmPanel == DmPanel.AUTO && !recent && dmTarget == null) return;
-			int width = 160, x = graphics.guiWidth() - width - 4, line = client.font.lineHeight + 1;
-			int boxHeight = 3 * line + 6;
-			int y = graphics.guiHeight() / 2 - shown.size() * (boxHeight + 4) / 2;
-			int backdrop = client.options.getBackgroundColor(0x80000000);
-			for (DirectMessages.Conversation conversation : shown) {
-				boolean target = conversation.player.equalsIgnoreCase(dmTarget);
-				if (target) graphics.fill(x - 1, y - 1, x + width + 1, y + boxHeight + 1, 0xFFFFFF55);
-				graphics.fill(x, y, x + width, y + boxHeight, backdrop | 0x40000000);
-				String header = conversation.player + (conversation.unread > 0 ? " (" + conversation.unread + ")" : "");
-				graphics.drawString(client.font, header, x + 4, y + 3, 0xFFFFFF55);
-				List<DirectMessages.Message> last = new ArrayList<>(conversation.messages).reversed().stream().limit(2).toList().reversed();
-				int row = y + 3 + line;
-				for (DirectMessages.Message message : last) {
-					String text = (message.incoming() ? "" : "> ") + message.text();
-					graphics.drawString(client.font, client.font.plainSubstrByWidth(text, width - 8), x + 4, row, message.incoming() ? 0xFFFFFFFF : 0xFFAAAAAA);
-					row += line;
-				}
-				y += boxHeight + 4;
+				client.player.displayClientMessage(preview(), false);
 			}
 		}
 
 		/** Draws the preview wrapped to the screen, its last line just above the action bar. */
 		void renderPreview(GuiGraphics graphics, Minecraft client) {
 			Component preview = preview();
-			int color = 0xFFFFFFFF;
-			if (preview == null && recognition != null && !recognition.partial().isEmpty()) {
-				preview = Component.literal(recognition.partial());
-				color = 0xFFBBBBBB;
-			}
 			if (preview == null || client.player == null || client.options.hideGui) return;
 			List<net.minecraft.util.FormattedCharSequence> lines = client.font.split(preview, Math.max(100, graphics.guiWidth() - 40));
 			int y = graphics.guiHeight() - 76 - lines.size() * (client.font.lineHeight + 1);
-			// Chat's default backdrop, or the player's Text Background Opacity when set to Everywhere.
-			int backdrop = client.options.getBackgroundColor(0x80000000);
 			for (net.minecraft.util.FormattedCharSequence line : lines) {
-				int half = client.font.width(line) / 2, center = graphics.guiWidth() / 2;
-				if (backdrop != 0) graphics.fill(center - half - 2, y - 1, center + half + 2, y + client.font.lineHeight, backdrop);
-				graphics.drawCenteredString(client.font, line, center, y, color);
+				graphics.drawCenteredString(client.font, line, graphics.guiWidth() / 2, y, 0xFFFFFFFF);
 				y += client.font.lineHeight + 1;
 			}
 		}
@@ -2245,7 +1493,7 @@ public final class Main implements ClientModInitializer {
 			int requestTranscription = ++transcription;
 			awaitedTranscription = requestTranscription;
 			boolean preview = config.mode == RecordingMode.TAP;
-			String command = filledCommand();
+			String command = selectedCommand();
 			client.gui.setOverlayMessage(Component.translatable("voiceinject.transcribing"), false);
 			// stop() has joined the microphone thread, so every captured chunk is queued ahead of finish().
 			captured.thenCompose(clip -> finishing == null ? CompletableFuture.completedFuture(List.<String>of()) : finishing.finish()).whenComplete((text, error) -> client.execute(() -> {
@@ -2278,7 +1526,7 @@ public final class Main implements ClientModInitializer {
 					client.gui.setOverlayMessage(Component.empty(), false);
 					showPreview(client);
 				} else {
-					if (!missingReply(client, command)) chat.sendAll(client, HotCommands.forSpeechAll(command, text.get(0)));
+					chat.sendAll(client, HotCommands.forSpeechAll(command, text.get(0)));
 					client.gui.setOverlayMessage(Component.empty(), false);
 				}
 			}));
@@ -2293,9 +1541,6 @@ public final class Main implements ClientModInitializer {
 			while (Keybinds.cycleHotCommand.consumeClick()) {}
 			while (Keybinds.sendHotCommand.consumeClick()) {}
 			while (Keybinds.cycleProfile.consumeClick()) {}
-			while (Keybinds.editPrediction.consumeClick()) {}
-			while (Keybinds.openDms.consumeClick()) {}
-			for (KeyMapping key : Keybinds.hotCommandKeys) while (key.consumeClick()) {}
 			while (Keybinds.cycleAlternative.consumeClick()) {
 			}
 			while (Keybinds.record.consumeClick()) {
