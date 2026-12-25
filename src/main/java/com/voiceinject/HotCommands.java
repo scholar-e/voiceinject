@@ -10,12 +10,14 @@ final class HotCommands {
     static final int LIMIT = 5;
     /**
      * Most commands one hot command may hold, one per line. Vanilla adds 20 to a spam counter per message or
-     * command, takes 1 away per tick and kicks above 200 by default; ten commands at the shortest spacing peak at
-     * 20 + 9 * (20 - 10) = 110, leaving room for chat sent just before.
+     * command, takes 1 away per tick and kicks above 200 by default; ten commands at the default shortest spacing
+     * peak at 20 + 9 * (20 - 10) = 110, leaving room for chat sent just before.
      */
     static final int MAX_CHAINED = 10;
-    /** Pause before each command after the first, in ticks: a random 0.5 to 0.6 seconds. */
-    static final int MIN_SPACING_TICKS = 10, MAX_SPACING_TICKS = 12;
+    /** Default pause before each command after the first, in ticks: a random 0.5 to 0.8 seconds. */
+    static final int DEFAULT_MIN_SPACING_TICKS = 10, DEFAULT_MAX_SPACING_TICKS = 16;
+    /** Shortest spacing the menu offers, and below which anti-spam plugins are more likely to notice. */
+    static final int MIN_SPACING_LIMIT = 1, SAFE_SPACING_TICKS = 10, MAX_SPACING_LIMIT = 60;
     /** Longest one command can be, matching the server's limit. */
     static final int COMMAND_LENGTH = 256;
     /** Longest a whole hot command can be, room for {@link #MAX_CHAINED} full commands and separators. */
@@ -63,13 +65,25 @@ final class HotCommands {
     /** Highest peak we allow; vanilla kicks above 200, and this leaves room for two messages typed by hand. */
     static final int SPAM_BUDGET = 200 - 2 * SPAM_PER_MESSAGE;
 
-    /** Whether a batch of count messages starting now, at the shortest spacing, stays within {@link #SPAM_BUDGET}. */
-    static boolean safeToSend(int spam, int count) {
-        return spam + SPAM_PER_MESSAGE + (count - 1) * (SPAM_PER_MESSAGE - MIN_SPACING_TICKS) <= SPAM_BUDGET;
+    /** Whether a batch of count messages starting now, minTicks apart, stays within {@link #SPAM_BUDGET}. */
+    static boolean safeToSend(int spam, int count, int minTicks) {
+        return spam + SPAM_PER_MESSAGE + (count - 1) * Math.max(0, SPAM_PER_MESSAGE - minTicks) <= SPAM_BUDGET;
     }
 
-    static int spacingTicks(RandomGenerator random) {
-        return random.nextInt(MIN_SPACING_TICKS, MAX_SPACING_TICKS + 1);
+    static int spacingTicks(RandomGenerator random, int minTicks, int maxTicks) {
+        return random.nextInt(minTicks, Math.max(minTicks, maxTicks) + 1);
+    }
+
+    /**
+     * Replaces each {key} with its value. Applied to the saved command before {text} is filled in, so recognized
+     * speech is never expanded. A placeholder with no value (null) is left as written.
+     */
+    static String fill(String template, java.util.Map<String, String> values) {
+        String result = template;
+        for (var entry : values.entrySet()) {
+            if (entry.getValue() != null) result = result.replace("{" + entry.getKey() + "}", entry.getValue());
+        }
+        return result;
     }
 
     static int next(int selected, List<String> commands) {
