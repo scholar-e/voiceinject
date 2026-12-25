@@ -34,12 +34,20 @@ public final class HotCommandsTest {
             if (HotCommands.valid(invalid)) throw new AssertionError("accepted invalid chain " + invalid);
         java.util.Random random = new java.util.Random(1);
         java.util.Set<Integer> seen = new java.util.TreeSet<>();
-        for (int i = 0; i < 1000; i++) seen.add(HotCommands.spacingTicks(random));
-        equal(List.copyOf(seen), List.of(10, 11, 12));
-        // A full ten-command chain from rest is allowed; a second one right after it is not.
-        if (!HotCommands.safeToSend(0, HotCommands.MAX_CHAINED) || HotCommands.safeToSend(110, HotCommands.MAX_CHAINED)
-                || !HotCommands.safeToSend(140, 1) || HotCommands.safeToSend(141, 1))
+        for (int i = 0; i < 1000; i++) seen.add(HotCommands.spacingTicks(random, 10, 16));
+        equal(List.copyOf(seen), List.of(10, 11, 12, 13, 14, 15, 16));
+        equal(HotCommands.spacingTicks(random, 12, 5), 12);
+        // A full ten-command chain from rest is allowed at the default spacing; a second one right after it is not.
+        if (!HotCommands.safeToSend(0, HotCommands.MAX_CHAINED, 10) || HotCommands.safeToSend(110, HotCommands.MAX_CHAINED, 10)
+                || !HotCommands.safeToSend(140, 1, 10) || HotCommands.safeToSend(141, 1, 10))
             throw new AssertionError("spam budget");
+        // Shorter spacing leaves less room: ten commands 0.1 s apart would pass vanilla's kick limit.
+        if (HotCommands.safeToSend(0, HotCommands.MAX_CHAINED, 2) || !HotCommands.safeToSend(0, 5, 2))
+            throw new AssertionError("spam budget at short spacing");
+        java.util.Map<String, String> values = new java.util.HashMap<>();
+        values.put("x", "10"); values.put("name", "Steve"); values.put("reply", null);
+        equal(HotCommands.fill("/msg Alex at {x} from {name}: {text}", values), "/msg Alex at 10 from Steve: {text}");
+        equal(HotCommands.fill("/msg {reply} {text}", values), "/msg {reply} {text}");
         System.out.println("Hot command tests passed");
     }
     private static void equal(Object actual, Object expected) {
