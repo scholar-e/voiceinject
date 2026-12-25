@@ -54,7 +54,6 @@ import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
 import net.fabricmc.loader.api.FabricLoader;
 
-import net.minecraft.client.gui.screens.ChatScreen;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.options.controls.KeyBindsScreen;
 import net.minecraft.client.gui.components.AbstractSliderButton;
@@ -166,7 +165,7 @@ public final class Main implements ClientModInitializer {
 		/** Off: no recording, no model download or memory; hot commands still work. */
 		public boolean speechEnabled = true;
 		/** Named sets of hot commands; never empty. */
-		public List<Profile> profiles = List.of(new Profile("Default", List.of(), ""));
+		public List<Profile> profiles = List.of(new Profile("Default", List.of()));
 		public int profile;
 		public String microphoneSource = "@DEFAULT_SOURCE@";
 		/** Patterns that find DMs in server messages; vanilla /msg needs none. */
@@ -177,8 +176,8 @@ public final class Main implements ClientModInitializer {
 		public boolean dmSaveHistory;
 		public DmPanel dmPanel = DmPanel.AUTO;
 
-		/** A named set of hot commands; link is the server address or world name that selects it on joining, or empty. */
-		public record Profile(String name, List<String> commands, String link) {}
+		/** A named set of hot commands. */
+		public record Profile(String name, List<String> commands) {}
 		/** Pause before each chained command after the first, in ticks, picked at random in this range. */
 		public int delayMinTicks = HotCommands.DEFAULT_MIN_SPACING_TICKS, delayMaxTicks = HotCommands.DEFAULT_MAX_SPACING_TICKS;
 		static final int NAME_LENGTH = 32;
@@ -229,13 +228,12 @@ public final class Main implements ClientModInitializer {
 							if (!entry.isJsonObject()) continue;
 							JsonObject object = entry.getAsJsonObject();
 							JsonElement name = object.get("name");
-							JsonElement link = object.get("link");
 							profiles.add(new Profile(profileName(name != null && name.isJsonPrimitive() ? name.getAsString() : "", profiles.size()),
-									commands(object.get("commands")), link != null && link.isJsonPrimitive() ? link.getAsString() : ""));
+									commands(object.get("commands"))));
 						}
 					} else {
 						// Settings from before profiles: their hot commands become the first profile.
-						profiles.add(new Profile("Default", commands(saved.get("hotCommands")), ""));
+						profiles.add(new Profile("Default", commands(saved.get("hotCommands"))));
 					}
 					if (!profiles.isEmpty()) result.profiles = List.copyOf(profiles);
 					if (saved.has("delayMinTicks") && saved.has("delayMaxTicks")) {
@@ -292,7 +290,6 @@ public final class Main implements ClientModInitializer {
 					for (Profile each : profiles) {
 						JsonObject object = new JsonObject();
 						object.addProperty("name", each.name());
-						object.addProperty("link", each.link());
 						JsonArray commands = new JsonArray();
 						each.commands().forEach(commands::add);
 						object.add("commands", commands);
@@ -525,14 +522,6 @@ public final class Main implements ClientModInitializer {
 		@Override public boolean isPauseScreen() { return false; }
 	}
 
-	/** The current server's address, or "world:" and the world name in singleplayer; null outside a world. */
-	static String serverKey(Minecraft client) {
-		if (client.player == null) return null;
-		if (client.getCurrentServer() != null) return client.getCurrentServer().ip;
-		if (client.getSingleplayerServer() != null) return "world:" + client.getSingleplayerServer().getWorldData().getLevelName();
-		return null;
-	}
-
 	static Component modelName(SpeechModel model) {
 		return Component.translatable("voiceinject.model." + model.name().toLowerCase(java.util.Locale.ROOT));
 	}
@@ -543,7 +532,6 @@ public final class Main implements ClientModInitializer {
 		/** Every profile's name and slots, edited together: Save keeps all of them, Cancel none. */
 		private final List<String> names = new ArrayList<>();
 		private final List<List<String>> drafts = new ArrayList<>();
-		private final List<String> links = new ArrayList<>();
 		/** The profile shown, which becomes the active one on Save. */
 		private int current;
 		private int delayMin, delayMax;
@@ -553,17 +541,16 @@ public final class Main implements ClientModInitializer {
 			super(Component.translatable("voiceinject.hot.title"));
 			this.parent = parent;
 			this.settings = settings;
-			for (Config.Profile profile : settings.profiles) addProfile(profile.name(), profile.commands(), profile.link());
+			for (Config.Profile profile : settings.profiles) addProfile(profile.name(), profile.commands());
 			current = settings.profile;
 			delayMin = settings.delayMinTicks;
 			delayMax = settings.delayMaxTicks;
 		}
-		private void addProfile(String name, List<String> commands, String link) {
+		private void addProfile(String name, List<String> commands) {
 			List<String> slots = new ArrayList<>();
 			for (int i = 0; i < HotCommands.LIMIT; i++) slots.add(i < commands.size() ? commands.get(i) : "");
 			names.add(name);
 			drafts.add(slots);
-			links.add(link);
 		}
 		private int top() { return Math.max(46, height / 2 - 96); }
 
@@ -598,42 +585,29 @@ public final class Main implements ClientModInitializer {
 			int fieldWidth = Math.min(360, width - 32);
 			int left = (width - fieldWidth) / 2;
 			int top = top();
-			int narrow = 44, cycle = 76, wide = fieldWidth - cycle - 3 * narrow - 16;
+			int wide = fieldWidth * 3 / 10, narrow = (fieldWidth - 2 * wide - 12) / 2;
 			addRenderableWidget(Button.builder(Component.translatable("voiceinject.profile", current + 1, names.size()), button -> {
 				current = (current + 1) % names.size();
 				rebuildWidgets();
-			}).bounds(left, top, cycle, 20).build());
-			EditBox name = new EditBox(font, left + cycle + 4, top, wide, 20, Component.translatable("voiceinject.profile.name"));
+			}).bounds(left, top, wide, 20).build());
+			EditBox name = new EditBox(font, left + wide + 4, top, wide, 20, Component.translatable("voiceinject.profile.name"));
 			name.setMaxLength(Config.NAME_LENGTH);
 			name.setValue(names.get(current));
 			name.setResponder(value -> names.set(current, value));
 			addRenderableWidget(name);
 			addRenderableWidget(Button.builder(Component.translatable("voiceinject.profile.new"), button -> {
-				addProfile(Config.profileName("", names.size()), List.of(), "");
+				addProfile(Config.profileName("", names.size()), List.of());
 				current = names.size() - 1;
 				rebuildWidgets();
-			}).bounds(left + cycle + wide + 8, top, narrow, 20).build());
+			}).bounds(left + 2 * wide + 8, top, narrow, 20).build());
 			Button delete = addRenderableWidget(Button.builder(Component.translatable("voiceinject.profile.delete"), button -> {
 				names.remove(current);
 				drafts.remove(current);
-				links.remove(current);
 				current = Math.min(current, names.size() - 1);
 				rebuildWidgets();
-			}).bounds(left + cycle + wide + narrow + 12, top, narrow, 20)
+			}).bounds(left + 2 * wide + narrow + 12, top, narrow, 20)
 					.tooltip(Tooltip.create(Component.translatable("voiceinject.profile.delete.tooltip"))).build());
 			delete.active = names.size() > 1;
-			String here = serverKey(minecraft);
-			String linked = links.get(current);
-			Button link = addRenderableWidget(Button.builder(Component.translatable(linked.isEmpty() ? "voiceinject.profile.link" : "voiceinject.profile.unlink"), button -> {
-				// One profile per server: linking here takes the link away from any other profile.
-				if (linked.isEmpty()) for (int i = 0; i < links.size(); i++) links.set(i, i == current ? here : links.get(i).equals(here) ? "" : links.get(i));
-				else links.set(current, "");
-				rebuildWidgets();
-			}).bounds(left + cycle + wide + 2 * narrow + 16, top, narrow, 20).tooltip(Tooltip.create(
-					!linked.isEmpty() ? Component.translatable("voiceinject.profile.linked", linked)
-					: here != null ? Component.translatable("voiceinject.profile.link.tooltip", here)
-					: Component.translatable("voiceinject.profile.link.unavailable"))).build());
-			link.active = !linked.isEmpty() || here != null;
 			for (int i = 0; i < HotCommands.LIMIT; i++) {
 				final int slot = i;
 				String draft = drafts.get(current).get(i);
@@ -653,7 +627,7 @@ public final class Main implements ClientModInitializer {
 						error = Component.translatable("voiceinject.hot.invalid");
 						return;
 					}
-					profiles.add(new Config.Profile(Config.profileName(names.get(i), i), values, links.get(i)));
+					profiles.add(new Config.Profile(Config.profileName(names.get(i), i), values));
 				}
 				List<Config.Profile> previous = settings.profiles;
 				int previousProfile = settings.profile, previousMin = settings.delayMinTicks, previousMax = settings.delayMaxTicks;
@@ -1053,10 +1027,7 @@ public final class Main implements ClientModInitializer {
 		public static KeyMapping cycleHotCommand;
 		public static KeyMapping sendHotCommand;
 		public static KeyMapping cycleProfile;
-		public static KeyMapping editPrediction;
 		public static KeyMapping openDms;
-		/** Sends hot command 1 to 5 directly; unbound by default. */
-		public static final KeyMapping[] hotCommandKeys = new KeyMapping[HotCommands.LIMIT];
 
 		private Keybinds() {
 		}
@@ -1079,12 +1050,6 @@ public final class Main implements ClientModInitializer {
 			// Unbound by default: most players switch profiles in the Hot commands menu.
 			cycleProfile = KeyMappingHelper.registerKeyMapping(new KeyMapping("key.voiceinject.cycle_profile",
 					InputConstants.Type.KEYSYM, InputConstants.UNKNOWN.getValue(), category));
-			for (int i = 0; i < hotCommandKeys.length; i++) {
-				hotCommandKeys[i] = KeyMappingHelper.registerKeyMapping(new KeyMapping("key.voiceinject.hot_command_" + (i + 1),
-						InputConstants.Type.KEYSYM, InputConstants.UNKNOWN.getValue(), category));
-			}
-			editPrediction = KeyMappingHelper.registerKeyMapping(new KeyMapping("key.voiceinject.edit_prediction",
-					InputConstants.Type.KEYSYM, InputConstants.KEY_N, category));
 			openDms = KeyMappingHelper.registerKeyMapping(new KeyMapping("key.voiceinject.open_dms",
 					InputConstants.Type.KEYSYM, InputConstants.KEY_J, category));
 
@@ -1877,7 +1842,6 @@ public final class Main implements ClientModInitializer {
 				microphone.close();
 				cancelRecognition();
 				if (client.player != null) {
-					selectLinkedProfile(client);
 					microphone.warmUp();
 					// Load the model on joining, so the first recording does not wait for it.
 					speechToText.preload();
@@ -1934,35 +1898,11 @@ public final class Main implements ClientModInitializer {
 					break;
 				}
 			}
-			for (int i = 0; i < Keybinds.hotCommandKeys.length; i++) {
-				while (Keybinds.hotCommandKeys[i].consumeClick()) {
-					if (client.gui.screen() != null || i >= config.hotCommands().size()) continue;
-					// A slot key selects its command, then sends it like H; one with {text} waits for a recording.
-					hotCommand = i;
-					dmTarget = null;
-					if (!sendSelected(client)) client.gui.hud.setOverlayMessage(Component.translatable("voiceinject.hot.selected",
-							Component.literal(HotCommands.display(selectedCommand()))), false);
-				}
-			}
 
 			while (Keybinds.cycleAlternative.consumeClick()) {
 				if (!pending.isEmpty() && client.gui.screen() == null) {
 					selected = (selected + 1) % (pending.size() + 1);
 				}
-			}
-			while (Keybinds.editPrediction.consumeClick()) {
-				if (pending.isEmpty() || selected >= pending.size() || client.gui.screen() != null) continue;
-				List<String> messages = HotCommands.forSpeechAll(filledCommand(), pending.get(selected));
-				if (messages.size() != 1) {
-					client.gui.hud.setOverlayMessage(Component.translatable("voiceinject.edit.single"), false);
-					continue;
-				}
-				pending = List.of();
-				announcedSelection = -1;
-				client.gui.hud.setOverlayMessage(Component.empty(), false);
-				client.gui.setScreen(new ChatScreen(messages.get(0), false));
-				drainClicks();
-				return;
 			}
 			if (!pending.isEmpty()) showPreview(client);
 
@@ -1995,10 +1935,8 @@ public final class Main implements ClientModInitializer {
 
 		/** VoiceInject's action keys, which give way to another mod using the same key. */
 		private static KeyMapping[] allKeys() {
-			List<KeyMapping> keys = new ArrayList<>(List.of(Keybinds.record, Keybinds.cycleAlternative, Keybinds.cycleHotCommand,
-					Keybinds.sendHotCommand, Keybinds.cycleProfile, Keybinds.editPrediction, Keybinds.openDms));
-			keys.addAll(List.of(Keybinds.hotCommandKeys));
-			return keys.toArray(KeyMapping[]::new);
+			return new KeyMapping[] {Keybinds.record, Keybinds.cycleAlternative, Keybinds.cycleHotCommand,
+					Keybinds.sendHotCommand, Keybinds.cycleProfile, Keybinds.openDms};
 		}
 
 		private void cancelRecognition() {
@@ -2051,18 +1989,10 @@ public final class Main implements ClientModInitializer {
 			return hotCommand >= 0 && hotCommand < config.hotCommands().size() ? config.hotCommands().get(hotCommand) : "";
 		}
 
-		/** The selected command with {name}, {pos}, {x}, {y} and {z} filled in from the player right now. */
+		/** The selected command with {reply} filled in from the last player who messaged you. */
 		private String filledCommand() {
-			Minecraft client = Minecraft.getInstance();
-			if (client.player == null) return selectedCommand();
-			var block = client.player.blockPosition();
-			Map<String, String> values = new java.util.LinkedHashMap<>();
-			values.put("name", client.getUser().getName());
+			Map<String, String> values = new java.util.HashMap<>();
 			values.put("reply", dms.lastSender);
-			values.put("pos", block.getX() + " " + block.getY() + " " + block.getZ());
-			values.put("x", String.valueOf(block.getX()));
-			values.put("y", String.valueOf(block.getY()));
-			values.put("z", String.valueOf(block.getZ()));
 			return HotCommands.fill(selectedCommand(), values);
 		}
 
@@ -2079,19 +2009,6 @@ public final class Main implements ClientModInitializer {
 			if (missingReply(client, filledCommand())) return true;
 			if (chat.sendAll(client, HotCommands.split(filledCommand()))) client.gui.hud.setOverlayMessage(Component.translatable("voiceinject.hot.sent"), false);
 			return true;
-		}
-
-		/** Activates the profile linked to this server or world, if there is one. */
-		private void selectLinkedProfile(Minecraft client) {
-			String here = serverKey(client);
-			if (here == null) return;
-			for (int i = 0; i < config.profiles.size(); i++) {
-				if (!here.equals(config.profiles.get(i).link()) || i == config.profile) continue;
-				config.profile = i;
-				config.save();
-				client.gui.hud.setOverlayMessage(Component.translatable("voiceinject.profile.selected", config.profiles.get(i).name()), false);
-				return;
-			}
 		}
 
 		/** Opens the download consent screen if the selected model is missing; returns whether it did. */
@@ -2172,8 +2089,7 @@ public final class Main implements ClientModInitializer {
 					selected + 1, pending.size() + 1,
 					option,
 					Keybinds.cycleAlternative.getTranslatedKeyMessage(),
-					Keybinds.record.getTranslatedKeyMessage(),
-					Keybinds.editPrediction.getTranslatedKeyMessage());
+					Keybinds.record.getTranslatedKeyMessage());
 		}
 
 		/** The HUD draws the preview itself; this only copies the first prediction of a recording to chat. */
@@ -2293,9 +2209,7 @@ public final class Main implements ClientModInitializer {
 			while (Keybinds.cycleHotCommand.consumeClick()) {}
 			while (Keybinds.sendHotCommand.consumeClick()) {}
 			while (Keybinds.cycleProfile.consumeClick()) {}
-			while (Keybinds.editPrediction.consumeClick()) {}
 			while (Keybinds.openDms.consumeClick()) {}
-			for (KeyMapping key : Keybinds.hotCommandKeys) while (key.consumeClick()) {}
 			while (Keybinds.cycleAlternative.consumeClick()) {
 			}
 			while (Keybinds.record.consumeClick()) {
