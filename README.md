@@ -38,6 +38,15 @@ Open **O → Hot commands** to save up to five hot commands. Click a slot to edi
 
 
 
+## Direct messages
+VoiceInject groups private messages by player so you can follow several conversations at once.
+
+- A panel at the right edge shows the three most recent conversations, each with its unread count and last two messages. By default it appears for ten seconds after a message; in **J → Settings** it can be set to always show or never show.
+- **J** opens every conversation: pick a player on the left to read their history (scroll for older messages), type a reply and press Enter, or choose **Reply by voice** so your next recordings go to them. **Mute** ignores a player in VoiceInject, and **Close** removes a conversation.
+- **C** cycles through your hot commands, then each conversation (shown as "DM to Player"), then **Normal chat**. `{reply}` in a hot command fills in the last player who messaged you, for example `/msg {reply} {text}`.
+- History is kept until you leave the world, or saved between sessions in `config/voiceinject-dms.json` if you choose **History: Saved**. The reply command (`/msg {player} {text}` by default) can be changed for servers that use `/tell` or `/w`.
+- Vanilla `/msg` works with no setup. Servers that use plugins send DMs as plain text in their own format. Common formats are recognized already; for others, open **J → Settings → Set up a DM format**, pick a DM you received, click the sender's name and then the first word of the message. VoiceInject builds a pattern, shows what it finds in your recent messages, and lets you edit it before saving.
+
 ## Contact Us (PLEASE, we want to hear from you)
 Shoot me a DM on Discord (ghost_of_the_north) or leave an Issue on our Gitbub! We would love some reviews, and especially to hear about any issues.
 Hell, ask us for a feature, as long as you promise you'll use it.
