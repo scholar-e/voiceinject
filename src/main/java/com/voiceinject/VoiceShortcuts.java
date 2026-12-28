@@ -17,9 +17,23 @@ final class VoiceShortcuts {
         return text.toLowerCase(Locale.ROOT).replaceAll("[^\\p{L}\\p{N}']+", " ").trim();
     }
 
-    /** The macro command when the whole prediction is exactly one macro's phrase, otherwise null. */
-    static String macro(String prediction, Map<String, String> macros) {
-        return macros.get(normalize(prediction));
+    /**
+     * The macro command for a prediction, or null. A macro without {text} needs the prediction to be exactly its
+     * phrase; one with {text} needs the prediction to start with its phrase, and the rest of the speech, with
+     * replacements applied, fills {text}. Exact matches win, then the longest phrase.
+     */
+    static String macro(String prediction, Map<String, String> macros, Map<String, String> replacements) {
+        String spoken = normalize(prediction);
+        String exact = macros.get(spoken);
+        if (exact != null && !exact.contains("{text}")) return exact;
+        String best = null;
+        for (var entry : macros.entrySet()) {
+            String phrase = entry.getKey();
+            if (!entry.getValue().contains("{text}") || !spoken.startsWith(phrase + " ")) continue;
+            if (best == null || phrase.length() > best.length()) best = phrase;
+        }
+        if (best == null) return null;
+        return macros.get(best).replace("{text}", replace(spoken.substring(best.length() + 1), replacements));
     }
 
     /** Replaces each phrase where it stands as whole words, ignoring case; longer phrases win over shorter ones inside them. */

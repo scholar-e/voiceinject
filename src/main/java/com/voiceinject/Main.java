@@ -154,6 +154,8 @@ public final class Main implements ClientModInitializer {
 
 	/** When the DM panel shows: for a few seconds after a message, always, or never. */
 	public enum DmPanel { AUTO, ALWAYS, OFF }
+	/** What speech may send: anything, nothing as plain open chat, or only voice macros. */
+	public enum SpeechOutput { ALL, NO_OPEN_CHAT, MACROS_ONLY }
 
 	public enum RecordingMode {
 		/** Hold to record, release to transcribe and send. */
@@ -181,6 +183,7 @@ public final class Main implements ClientModInitializer {
 		public DmPanel dmPanel = DmPanel.AUTO;
 		/** Spoken phrase to the command it runs when a recording is exactly that phrase. */
 		public Map<String, String> macros = Map.of();
+		public SpeechOutput speechOutput = SpeechOutput.ALL;
 		/** Spoken phrase to the text that replaces it in recognized speech, such as a name to a username. */
 		public Map<String, String> replacements = Map.of();
 		static boolean validMacro(String command) { return !command.isEmpty() && !command.contains("\n") && HotCommands.valid(command); }
@@ -238,6 +241,7 @@ public final class Main implements ClientModInitializer {
 				try {
 					JsonObject saved = JsonParser.parseString(Files.readString(path())).getAsJsonObject();
 					result.mode = enumOr(saved, "mode", RecordingMode.class, result.mode);
+					result.speechOutput = enumOr(saved, "speechOutput", SpeechOutput.class, result.speechOutput);
 					result.speechModel = enumOr(saved, "speechModel", SpeechModel.class, result.speechModel);
 					if (saved.has("microphoneSource") && saved.get("microphoneSource").isJsonPrimitive()) {
 						result.microphoneSource = saved.get("microphoneSource").getAsString();
@@ -308,6 +312,7 @@ public final class Main implements ClientModInitializer {
 				try {
 					JsonObject saved = new JsonObject();
 					saved.addProperty("mode", mode.name());
+					saved.addProperty("speechOutput", speechOutput.name());
 					saved.addProperty("speechModel", speechModel.name());
 					saved.addProperty("microphoneSource", microphoneSource);
 					saved.addProperty("speechEnabled", speechEnabled);
@@ -750,6 +755,7 @@ public final class Main implements ClientModInitializer {
 		private final Config settings;
 		private final boolean macros;
 		private String draft;
+		private SpeechOutput output;
 		private Component error = Component.empty();
 		ShortcutScreen(Screen parent, Config settings, boolean macros) {
 			super(Component.translatable(macros ? "voiceinject.macros.title" : "voiceinject.replacements.title"));
@@ -757,8 +763,12 @@ public final class Main implements ClientModInitializer {
 			this.settings = settings;
 			this.macros = macros;
 			this.draft = VoiceShortcuts.format(macros ? settings.macros : settings.replacements);
+			this.output = settings.speechOutput;
 		}
-		private int boxHeight() { return Math.min(120, Math.max(40, height - 130)); }
+		private String outputKey() { return "voiceinject.output." + output.name().toLowerCase(java.util.Locale.ROOT); }
+		/** Below the box: the Speech sends row on the macros screen, then Save and Cancel. */
+		private int buttonsY() { return 52 + boxHeight() + 8 + (macros ? 24 : 0); }
+		private int boxHeight() { return Math.min(120, Math.max(40, height - 154)); }
 		@Override protected void init() {
 			int fieldWidth = Math.min(360, width - 32);
 			MultiLineEditBox box = MultiLineEditBox.builder()
@@ -771,6 +781,10 @@ public final class Main implements ClientModInitializer {
 			box.setValueListener(value -> draft = value);
 			addRenderableWidget(box);
 			setInitialFocus(box);
+			if (macros) addRenderableWidget(Button.builder(Component.translatable("voiceinject.output", Component.translatable(outputKey())), button -> {
+				output = SpeechOutput.values()[(output.ordinal() + 1) % SpeechOutput.values().length];
+				rebuildWidgets();
+			}).bounds(width / 2 - 104, 52 + boxHeight() + 8, 208, 20).tooltip(Tooltip.create(Component.translatable(outputKey() + ".tooltip"))).build());
 			addRenderableWidget(Button.builder(Component.translatable("voiceinject.hot.save"), button -> {
 				int bad = VoiceShortcuts.badLine(draft, macros ? Config::validMacro : Config::validReplacement);
 				if (bad > 0) {
@@ -778,16 +792,18 @@ public final class Main implements ClientModInitializer {
 					return;
 				}
 				Map<String, String> previous = macros ? settings.macros : settings.replacements;
+				SpeechOutput previousOutput = settings.speechOutput;
 				Map<String, String> parsed = java.util.Collections.unmodifiableMap(VoiceShortcuts.parse(draft));
-				if (macros) settings.macros = parsed; else settings.replacements = parsed;
+				if (macros) { settings.macros = parsed; settings.speechOutput = output; } else settings.replacements = parsed;
 				if (settings.save()) onClose();
 				else {
 					if (macros) settings.macros = previous; else settings.replacements = previous;
+					settings.speechOutput = previousOutput;
 					error = Component.translatable("voiceinject.settings.save_failed");
 				}
-			}).bounds(width / 2 - 104, 52 + boxHeight() + 8, 100, 20).build());
+			}).bounds(width / 2 - 104, buttonsY(), 100, 20).build());
 			addRenderableWidget(Button.builder(Component.translatable("gui.cancel"), button -> onClose())
-					.bounds(width / 2 + 4, 52 + boxHeight() + 8, 100, 20).build());
+					.bounds(width / 2 + 4, buttonsY(), 100, 20).build());
 		}
 		@Override public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
 			super.extractRenderState(graphics, mouseX, mouseY, partialTick);
@@ -795,7 +811,7 @@ public final class Main implements ClientModInitializer {
 			String help = macros ? "voiceinject.macros.help" : "voiceinject.replacements.help";
 			graphics.centeredText(font, Component.translatable(help), width / 2, 22, 0xFFCCCCCC);
 			graphics.centeredText(font, Component.translatable(help + ".2"), width / 2, 34, 0xFFCCCCCC);
-			graphics.centeredText(font, error, width / 2, 52 + boxHeight() + 34, 0xFFFF5555);
+			graphics.centeredText(font, error, width / 2, buttonsY() + 26, 0xFFFF5555);
 		}
 		@Override public void onClose() { minecraft.gui.setScreen(parent); }
 		@Override public boolean isPauseScreen() { return false; }
@@ -2105,11 +2121,12 @@ public final class Main implements ClientModInitializer {
 
 		/**
 		 * What a prediction sends: a macro's command when the prediction is exactly its phrase, otherwise the speech
-		 * with replacements applied, inside the selected hot command.
+		 * with replacements applied, inside the selected hot command. Empty when the Speech sends setting blocks it.
 		 */
 		private List<String> messagesFor(String command, String prediction) {
-			String macro = VoiceShortcuts.macro(prediction, config.macros);
+			String macro = VoiceShortcuts.macro(prediction, config.macros, config.replacements);
 			if (macro != null) return List.of(macro);
+			if (config.speechOutput == SpeechOutput.MACROS_ONLY || config.speechOutput == SpeechOutput.NO_OPEN_CHAT && command.isBlank()) return List.of();
 			return HotCommands.forSpeechAll(command, VoiceShortcuts.replace(prediction, config.replacements));
 		}
 
@@ -2183,8 +2200,9 @@ public final class Main implements ClientModInitializer {
 					continue;
 				}
 				if (!pending.isEmpty()) {
-					if (selected < pending.size() && (missingReply(client, filledCommand())
-							|| !chat.sendAll(client, messagesFor(filledCommand(), pending.get(selected))))) {
+					List<String> messages = selected < pending.size() ? messagesFor(filledCommand(), pending.get(selected)) : List.of();
+					// A blocked prediction confirms like Discard: nothing is sent.
+					if (!messages.isEmpty() && (missingReply(client, filledCommand()) || !chat.sendAll(client, messages))) {
 						drainClicks();
 						return;
 					}
@@ -2210,7 +2228,8 @@ public final class Main implements ClientModInitializer {
 			if (messages.stream().anyMatch(message -> message.trim().length() > 256)) {
 				return Component.translatable("voiceinject.hot.preview_too_long");
 			}
-			Component option = messages.isEmpty() ? Component.translatable("voiceinject.discard") : Component.literal(String.join("\n", messages));
+			Component option = selected == pending.size() ? Component.translatable("voiceinject.discard")
+					: messages.isEmpty() ? Component.translatable("voiceinject.output.blocked") : Component.literal(String.join("\n", messages));
 			return Component.translatable("voiceinject.preview",
 					selected + 1, pending.size() + 1,
 					option,
@@ -2320,8 +2339,12 @@ public final class Main implements ClientModInitializer {
 					client.gui.hud.setOverlayMessage(Component.empty(), false);
 					showPreview(client);
 				} else {
-					if (!missingReply(client, command)) chat.sendAll(client, messagesFor(command, text.get(0)));
-					client.gui.hud.setOverlayMessage(Component.empty(), false);
+					List<String> messages = messagesFor(command, text.get(0));
+					if (messages.isEmpty()) showStatus(client, Component.translatable("voiceinject.output.blocked"));
+					else {
+						if (!missingReply(client, command)) chat.sendAll(client, messages);
+						client.gui.hud.setOverlayMessage(Component.empty(), false);
+					}
 				}
 			}));
 		}

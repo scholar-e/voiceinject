@@ -39,6 +39,8 @@ Open **O → Hot commands** to save up to five hot commands. Click a slot to edi
 Open **O → Voice macros** or **O → Replacements** and write one `phrase = value` per line.
 
 - **Voice macros** run a command when a recording is only that phrase. With `home = /home`, saying just "home" sends `/home`, whatever hot command is selected; "go home" is sent as chat as usual. Tap previews show the command before you confirm.
+- A macro with `{text}` takes the rest of what you say. With `message = /msg {text}` and the replacement `sam = Sam_123`, saying "message sam meet at spawn" sends `/msg Sam_123 meet at spawn`. A macro without `{text}` wins when you say exactly its phrase, then the longest matching phrase.
+- **Speech sends**, on the Voice macros screen, limits what speech can do: **Everything** (default), **No open chat** (only macros, hot commands and DM replies; plain chat is not sent), or **Macros only**. A blocked prediction shows "Not sent" and confirming it sends nothing.
 - **Replacements** swap spoken words for text in everything you say, ignoring case and matching whole words only. Use them for usernames the model can't spell, for example `alex = Alex_123`, so "tell alex hi" becomes "tell Alex_123 hi". They also apply inside hot commands such as `/msg Sam {text}`.
 
 
