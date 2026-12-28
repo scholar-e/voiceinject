@@ -179,6 +179,12 @@ public final class Main implements ClientModInitializer {
 		/** Keep DM history between sessions in voiceinject-dms.json instead of only until leaving the world. */
 		public boolean dmSaveHistory;
 		public DmPanel dmPanel = DmPanel.AUTO;
+		/** Spoken phrase to the command it runs when a recording is exactly that phrase. */
+		public Map<String, String> macros = Map.of();
+		/** Spoken phrase to the text that replaces it in recognized speech, such as a name to a username. */
+		public Map<String, String> replacements = Map.of();
+		static boolean validMacro(String command) { return !command.isEmpty() && !command.contains("\n") && HotCommands.valid(command); }
+		static boolean validReplacement(String text) { return !text.isBlank() && !text.contains("\n"); }
 
 		/** A named set of hot commands. */
 		public record Profile(String name, List<String> commands) {}
@@ -188,6 +194,19 @@ public final class Main implements ClientModInitializer {
 
 		/** The hot commands of the active profile. */
 		public List<String> hotCommands() { return profiles.get(profile).commands(); }
+
+		/** Phrase-to-value pairs from a JSON object, skipping any with a blank phrase or an invalid value. */
+		private static Map<String, String> shortcuts(JsonObject saved, String key, java.util.function.Predicate<String> validValue) {
+			if (!saved.has(key) || !saved.get(key).isJsonObject()) return Map.of();
+			Map<String, String> result = new java.util.LinkedHashMap<>();
+			for (var entry : saved.getAsJsonObject(key).entrySet()) {
+				String phrase = VoiceShortcuts.normalize(entry.getKey());
+				if (!entry.getValue().isJsonPrimitive() || phrase.isEmpty()) continue;
+				String value = entry.getValue().getAsString().trim();
+				if (validValue.test(value)) result.put(phrase, value);
+			}
+			return java.util.Collections.unmodifiableMap(result);
+		}
 
 		/** Valid, non-blank commands from a JSON array, at most {@link HotCommands#LIMIT}. */
 		private static List<String> commands(JsonElement array) {
@@ -259,6 +278,8 @@ public final class Main implements ClientModInitializer {
 						String reply = saved.get("dmReplyCommand").getAsString().trim();
 						if (validReply(reply)) result.dmReplyCommand = reply;
 					}
+					result.macros = shortcuts(saved, "macros", Config::validMacro);
+					result.replacements = shortcuts(saved, "replacements", Config::validReplacement);
 					if (saved.has("dmSaveHistory") && saved.get("dmSaveHistory").isJsonPrimitive()) result.dmSaveHistory = saved.get("dmSaveHistory").getAsBoolean();
 					result.dmPanel = enumOr(saved, "dmPanel", DmPanel.class, result.dmPanel);
 					if (saved.has("profile") && saved.get("profile").isJsonPrimitive()) {
@@ -314,6 +335,12 @@ public final class Main implements ClientModInitializer {
 					saved.addProperty("dmReplyCommand", dmReplyCommand);
 					saved.addProperty("dmSaveHistory", dmSaveHistory);
 					saved.addProperty("dmPanel", dmPanel.name());
+					JsonObject macrosJson = new JsonObject();
+					macros.forEach(macrosJson::addProperty);
+					saved.add("macros", macrosJson);
+					JsonObject replacementsJson = new JsonObject();
+					replacements.forEach(replacementsJson::addProperty);
+					saved.add("replacements", replacementsJson);
 					Files.writeString(temporary, new GsonBuilder().setPrettyPrinting().create().toJson(saved) + "\n");
 					Files.move(temporary, path(), StandardCopyOption.REPLACE_EXISTING);
 				} finally { Files.deleteIfExists(temporary); }
@@ -453,11 +480,17 @@ public final class Main implements ClientModInitializer {
 			addRenderableWidget(Button.builder(Component.translatable("voiceinject.hot.title"), button ->
 					minecraft.gui.setScreen(new HotCommandScreen(this, settings)))
 					.bounds(width / 2 + 2, height / 2 + 18, 98, 20).build());
+			addRenderableWidget(Button.builder(Component.translatable("voiceinject.macros.title"), button ->
+					minecraft.gui.setScreen(new ShortcutScreen(this, settings, true)))
+					.bounds(width / 2 - 100, height / 2 + 42, 98, 20).build());
+			addRenderableWidget(Button.builder(Component.translatable("voiceinject.replacements.title"), button ->
+					minecraft.gui.setScreen(new ShortcutScreen(this, settings, false)))
+					.bounds(width / 2 + 2, height / 2 + 42, 98, 20).build());
 			if (DMS_ENABLED) addRenderableWidget(Button.builder(Component.translatable("voiceinject.dm.title"), button ->
 					minecraft.gui.setScreen(new DmScreen(this, settings)))
-					.bounds(width / 2 - 100, height / 2 + 42, 200, 20).build());
+					.bounds(width / 2 - 100, height / 2 + 66, 200, 20).build());
 			addRenderableWidget(Button.builder(Component.translatable("gui.done"), button -> onClose())
-					.bounds(width / 2 - 100, height / 2 + 82, 200, 20).build());
+					.bounds(width / 2 - 100, height / 2 + 82 + dmRow(), 200, 20).build());
 		}
 		@Override public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
 			super.extractRenderState(graphics, mouseX, mouseY, partialTick);
@@ -470,9 +503,11 @@ public final class Main implements ClientModInitializer {
 			graphics.centeredText(font, Component.translatable(key + ".pros"), width / 2, height / 2 - 41, 0xFF80FF80);
 			graphics.centeredText(font, Component.translatable(key + ".cons"), width / 2, height / 2 - 30, 0xFFFF9090);
 			graphics.centeredText(font, modelStatus(), width / 2, height / 2 - 19, 0xFFFFFFFF);
-			graphics.centeredText(font, Component.translatable("voiceinject.settings.help"), width / 2, height / 2 + 66, 0xFFCCCCCC);
-			if (saveFailed) graphics.centeredText(font, Component.translatable("voiceinject.settings.save_failed"), width / 2, height / 2 + 106, 0xFFFF5555);
+			graphics.centeredText(font, Component.translatable("voiceinject.settings.help"), width / 2, height / 2 + 66 + dmRow(), 0xFFCCCCCC);
+			if (saveFailed) graphics.centeredText(font, Component.translatable("voiceinject.settings.save_failed"), width / 2, height / 2 + 106 + dmRow(), 0xFFFF5555);
 		}
+		/** Extra height for the Direct messages row, which only shows while DMs are enabled. */
+		private static int dmRow() { return DMS_ENABLED ? 24 : 0; }
 		@Override public void onClose() {
 			// After Okay the player returns here to watch the download; No leaves settings.
 			if (controller.offerDownload(minecraft, this, parent)) return;
@@ -707,6 +742,63 @@ public final class Main implements ClientModInitializer {
 			@Override public void onClose() { minecraft.gui.setScreen(HotCommandScreen.this); }
 			@Override public boolean isPauseScreen() { return false; }
 		}
+	}
+
+	/** Edits voice macros or replacements as "phrase = value" lines in one box. */
+	public static final class ShortcutScreen extends Screen {
+		private final Screen parent;
+		private final Config settings;
+		private final boolean macros;
+		private String draft;
+		private Component error = Component.empty();
+		ShortcutScreen(Screen parent, Config settings, boolean macros) {
+			super(Component.translatable(macros ? "voiceinject.macros.title" : "voiceinject.replacements.title"));
+			this.parent = parent;
+			this.settings = settings;
+			this.macros = macros;
+			this.draft = VoiceShortcuts.format(macros ? settings.macros : settings.replacements);
+		}
+		private int boxHeight() { return Math.min(120, Math.max(40, height - 130)); }
+		@Override protected void init() {
+			int fieldWidth = Math.min(360, width - 32);
+			MultiLineEditBox box = MultiLineEditBox.builder()
+					.setX((width - fieldWidth) / 2)
+					.setY(52)
+					.setPlaceholder(Component.literal(macros ? "home = /home\ngo to spawn = /spawn" : "alex = Alex_123\nsam = xX_Sam_Xx"))
+					.build(font, fieldWidth, boxHeight(), title);
+			box.setCharacterLimit(4000);
+			box.setValue(draft);
+			box.setValueListener(value -> draft = value);
+			addRenderableWidget(box);
+			setInitialFocus(box);
+			addRenderableWidget(Button.builder(Component.translatable("voiceinject.hot.save"), button -> {
+				int bad = VoiceShortcuts.badLine(draft, macros ? Config::validMacro : Config::validReplacement);
+				if (bad > 0) {
+					error = Component.translatable(macros ? "voiceinject.macros.invalid" : "voiceinject.replacements.invalid", bad);
+					return;
+				}
+				Map<String, String> previous = macros ? settings.macros : settings.replacements;
+				Map<String, String> parsed = java.util.Collections.unmodifiableMap(VoiceShortcuts.parse(draft));
+				if (macros) settings.macros = parsed; else settings.replacements = parsed;
+				if (settings.save()) onClose();
+				else {
+					if (macros) settings.macros = previous; else settings.replacements = previous;
+					error = Component.translatable("voiceinject.settings.save_failed");
+				}
+			}).bounds(width / 2 - 104, 52 + boxHeight() + 8, 100, 20).build());
+			addRenderableWidget(Button.builder(Component.translatable("gui.cancel"), button -> onClose())
+					.bounds(width / 2 + 4, 52 + boxHeight() + 8, 100, 20).build());
+		}
+		@Override public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
+			super.extractRenderState(graphics, mouseX, mouseY, partialTick);
+			graphics.centeredText(font, title, width / 2, 8, 0xFFFFFFFF);
+			String help = macros ? "voiceinject.macros.help" : "voiceinject.replacements.help";
+			graphics.centeredText(font, Component.translatable(help), width / 2, 22, 0xFFCCCCCC);
+			graphics.centeredText(font, Component.translatable(help + ".2"), width / 2, 34, 0xFFCCCCCC);
+			graphics.centeredText(font, error, width / 2, 52 + boxHeight() + 34, 0xFFFF5555);
+		}
+		@Override public void onClose() { minecraft.gui.setScreen(parent); }
+		@Override public boolean isPauseScreen() { return false; }
 	}
 
 	/** Every conversation: list on the left, history on the right, a reply box below. */
@@ -2011,6 +2103,16 @@ public final class Main implements ClientModInitializer {
 			return hotCommand >= 0 && hotCommand < config.hotCommands().size() ? config.hotCommands().get(hotCommand) : "";
 		}
 
+		/**
+		 * What a prediction sends: a macro's command when the prediction is exactly its phrase, otherwise the speech
+		 * with replacements applied, inside the selected hot command.
+		 */
+		private List<String> messagesFor(String command, String prediction) {
+			String macro = VoiceShortcuts.macro(prediction, config.macros);
+			if (macro != null) return List.of(macro);
+			return HotCommands.forSpeechAll(command, VoiceShortcuts.replace(prediction, config.replacements));
+		}
+
 		/** The selected command with {pos} (block position as x y z) and {reply} (last player who messaged you) filled in. */
 		private String filledCommand() {
 			Map<String, String> values = new java.util.HashMap<>();
@@ -2082,7 +2184,7 @@ public final class Main implements ClientModInitializer {
 				}
 				if (!pending.isEmpty()) {
 					if (selected < pending.size() && (missingReply(client, filledCommand())
-							|| !chat.sendAll(client, HotCommands.forSpeechAll(filledCommand(), pending.get(selected))))) {
+							|| !chat.sendAll(client, messagesFor(filledCommand(), pending.get(selected))))) {
 						drainClicks();
 						return;
 					}
@@ -2104,7 +2206,7 @@ public final class Main implements ClientModInitializer {
 		/** The prediction being reviewed, one command per line, or null when there is none. */
 		Component preview() {
 			if (pending.isEmpty()) return null;
-			List<String> messages = selected < pending.size() ? HotCommands.forSpeechAll(filledCommand(), pending.get(selected)) : List.of();
+			List<String> messages = selected < pending.size() ? messagesFor(filledCommand(), pending.get(selected)) : List.of();
 			if (messages.stream().anyMatch(message -> message.trim().length() > 256)) {
 				return Component.translatable("voiceinject.hot.preview_too_long");
 			}
@@ -2218,7 +2320,7 @@ public final class Main implements ClientModInitializer {
 					client.gui.hud.setOverlayMessage(Component.empty(), false);
 					showPreview(client);
 				} else {
-					if (!missingReply(client, command)) chat.sendAll(client, HotCommands.forSpeechAll(command, text.get(0)));
+					if (!missingReply(client, command)) chat.sendAll(client, messagesFor(command, text.get(0)));
 					client.gui.hud.setOverlayMessage(Component.empty(), false);
 				}
 			}));
