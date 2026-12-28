@@ -83,6 +83,8 @@ public final class Main implements ClientModInitializer {
 	private static Config config;
 	/** Direct message conversations; memory only unless the player chooses to save history. */
 	static final DirectMessages dms = new DirectMessages();
+	/** The DM system is switched off for now; its code stays so it can come back by flipping this. */
+	static final boolean DMS_ENABLED = false;
 	private static VoiceController controller;
 
 	@Override
@@ -100,29 +102,31 @@ public final class Main implements ClientModInitializer {
 		ClientTickEvents.END_CLIENT_TICK.register(controller::tick);
 		ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
 			controller.microphone.close();
-			if (config.dmSaveHistory) DmHistory.save();
+			if (DMS_ENABLED && config.dmSaveHistory) DmHistory.save();
 		});
-		if (config.dmSaveHistory) DmHistory.load();
-		ClientReceiveMessageEvents.CHAT.register((message, signed, sender, params, time) -> {
-			dms.remember(message.getString());
-			boolean incoming = params.chatType().is(ChatType.MSG_COMMAND_INCOMING);
-			if (!incoming && !params.chatType().is(ChatType.MSG_COMMAND_OUTGOING)) return;
-			// Vanilla /msg: the chat type says it is a DM, so no pattern is needed.
-			String player = incoming ? (sender != null ? sender.name() : params.name().getString())
-					: params.targetName().map(Component::getString).orElse(null);
-			String text = signed != null ? signed.decoratedContent().getString() : message.getString();
-			if (player != null) controller.onDirectMessage(player, incoming, text);
-		});
-		ClientReceiveMessageEvents.GAME.register((message, overlay) -> {
-			if (overlay) return;
-			String line = message.getString();
-			dms.remember(line);
-			// Only system messages are matched against formats; player chat could otherwise imitate a DM.
-			DirectMessages.Parsed parsed = DirectMessages.parse(line, config.dmFormats);
-			if (parsed != null) controller.onDirectMessage(parsed.player(), parsed.incoming(), parsed.message());
-		});
-		HudElementRegistry.addLast(Identifier.fromNamespaceAndPath(MOD_ID, "direct_messages"),
-				(graphics, delta) -> controller.renderDirectMessages(graphics, Minecraft.getInstance()));
+		if (DMS_ENABLED) {
+			if (config.dmSaveHistory) DmHistory.load();
+			ClientReceiveMessageEvents.CHAT.register((message, signed, sender, params, time) -> {
+				dms.remember(message.getString());
+				boolean incoming = params.chatType().is(ChatType.MSG_COMMAND_INCOMING);
+				if (!incoming && !params.chatType().is(ChatType.MSG_COMMAND_OUTGOING)) return;
+				// Vanilla /msg: the chat type says it is a DM, so no pattern is needed.
+				String player = incoming ? (sender != null ? sender.name() : params.name().getString())
+						: params.targetName().map(Component::getString).orElse(null);
+				String text = signed != null ? signed.decoratedContent().getString() : message.getString();
+				if (player != null) controller.onDirectMessage(player, incoming, text);
+			});
+			ClientReceiveMessageEvents.GAME.register((message, overlay) -> {
+				if (overlay) return;
+				String line = message.getString();
+				dms.remember(line);
+				// Only system messages are matched against formats; player chat could otherwise imitate a DM.
+				DirectMessages.Parsed parsed = DirectMessages.parse(line, config.dmFormats);
+				if (parsed != null) controller.onDirectMessage(parsed.player(), parsed.incoming(), parsed.message());
+			});
+			HudElementRegistry.addLast(Identifier.fromNamespaceAndPath(MOD_ID, "direct_messages"),
+					(graphics, delta) -> controller.renderDirectMessages(graphics, Minecraft.getInstance()));
+		}
 		HudElementRegistry.addLast(Identifier.fromNamespaceAndPath(MOD_ID, "recording"), (graphics, delta) -> {
 			Minecraft client = Minecraft.getInstance();
 			if (client.player != null && controller.microphone.isRecording() && !client.gui.hud.isHidden()) {
@@ -449,7 +453,7 @@ public final class Main implements ClientModInitializer {
 			addRenderableWidget(Button.builder(Component.translatable("voiceinject.hot.title"), button ->
 					minecraft.gui.setScreen(new HotCommandScreen(this, settings)))
 					.bounds(width / 2 + 2, height / 2 + 18, 98, 20).build());
-			addRenderableWidget(Button.builder(Component.translatable("voiceinject.dm.title"), button ->
+			if (DMS_ENABLED) addRenderableWidget(Button.builder(Component.translatable("voiceinject.dm.title"), button ->
 					minecraft.gui.setScreen(new DmScreen(this, settings)))
 					.bounds(width / 2 - 100, height / 2 + 42, 200, 20).build());
 			addRenderableWidget(Button.builder(Component.translatable("gui.done"), button -> onClose())
@@ -1050,7 +1054,7 @@ public final class Main implements ClientModInitializer {
 			// Unbound by default: most players switch profiles in the Hot commands menu.
 			cycleProfile = KeyMappingHelper.registerKeyMapping(new KeyMapping("key.voiceinject.cycle_profile",
 					InputConstants.Type.KEYSYM, InputConstants.UNKNOWN.getValue(), category));
-			openDms = KeyMappingHelper.registerKeyMapping(new KeyMapping("key.voiceinject.open_dms",
+			if (DMS_ENABLED) openDms = KeyMappingHelper.registerKeyMapping(new KeyMapping("key.voiceinject.open_dms",
 					InputConstants.Type.KEYSYM, InputConstants.KEY_J, category));
 
 			record = KeyMappingHelper.registerKeyMapping(new KeyMapping(
@@ -1427,6 +1431,8 @@ public final class Main implements ClientModInitializer {
 			/** Words heard so far, shown while recording; written on the recognition thread. */
 			private volatile String partial = "";
 			String partial() { return partial; }
+			/** Words from stretches Vosk already closed at a pause; its final result holds only what came after. */
+			private String heard = "";
 
 			private Recognition(Exception failure) { this.failure = failure; }
 
@@ -1446,11 +1452,17 @@ public final class Main implements ClientModInitializer {
 					if (recognizer == null) return;
 					try {
 						byte[] sixteenKhz = to16kHz(chunk.pcm(), chunk.sampleRate());
-						recognizer.acceptWaveForm(sixteenKhz, sixteenKhz.length);
+						if (recognizer.acceptWaveForm(sixteenKhz, sixteenKhz.length)) {
+							// A pause closed this stretch: keep its best (rescored) text, so live and final agree.
+							List<String> closed = extractAlternatives(recognizer.getResult());
+							if (!closed.isEmpty()) heard = joined(heard, closed.get(0));
+							partial = heard;
+							return;
+						}
 						// Measured at well under a millisecond, so it is refreshed with every chunk.
 						JsonElement parsed = JsonParser.parseString(recognizer.getPartialResult());
 						JsonElement text = parsed.isJsonObject() ? parsed.getAsJsonObject().get("partial") : null;
-						if (text != null && text.isJsonPrimitive()) partial = text.getAsString();
+						if (text != null && text.isJsonPrimitive()) partial = joined(heard, text.getAsString());
 					} catch (RuntimeException e) {
 						failure = e;
 						close();
@@ -1463,7 +1475,7 @@ public final class Main implements ClientModInitializer {
 					try {
 						if (failure != null) throw new java.util.concurrent.CompletionException(failure);
 						if (recognizer == null) return List.<String>of();
-						List<String> text = extractAlternatives(recognizer.getFinalResult());
+						List<String> text = withPrefix(heard, extractAlternatives(recognizer.getFinalResult()));
 						// Never log the words themselves: players share latest.log when asking for help.
 						LOGGER.info("Speech recognition finished with {} predictions", text.size());
 						return text;
@@ -1682,6 +1694,16 @@ public final class Main implements ClientModInitializer {
 			out[i + 1] = (byte) (sample >> 8);
 		}
 
+		static String joined(String before, String after) {
+			return before.isBlank() ? after.trim() : after.isBlank() ? before.trim() : before.trim() + " " + after.trim();
+		}
+
+		/** Each alternative for the last stretch, after the words already closed; just those words if it heard nothing more. */
+		static List<String> withPrefix(String heard, List<String> alternatives) {
+			if (alternatives.isEmpty()) return heard.isBlank() ? List.of() : List.of(heard.trim());
+			return alternatives.stream().map(each -> joined(heard, each)).distinct().toList();
+		}
+
 		static List<String> extractAlternatives(String json) {
 			List<String> options = new ArrayList<>();
 			if (json == null || json.isBlank()) return options;
@@ -1827,7 +1849,7 @@ public final class Main implements ClientModInitializer {
 				if (connection != null && client.player == null) speechToText.unload();
 				if (connection != null) {
 					// Leaving a server: keep DM history only if the player chose to save it.
-					if (config.dmSaveHistory) DmHistory.save();
+					if (DMS_ENABLED && config.dmSaveHistory) DmHistory.save();
 					else dms.clear();
 				}
 				connection = client.player == null ? null : client.player.connection;
@@ -1875,7 +1897,7 @@ public final class Main implements ClientModInitializer {
 					client.gui.hud.setOverlayMessage(Component.translatable("voiceinject.hot.selected", targetLabel()), false);
 				}
 			}
-			while (Keybinds.openDms.consumeClick()) {
+			while (Keybinds.openDms != null && Keybinds.openDms.consumeClick()) {
 				if (client.gui.screen() == null) {
 					client.gui.setScreen(new DmScreen(null, config));
 					drainClicks();
@@ -1935,8 +1957,8 @@ public final class Main implements ClientModInitializer {
 
 		/** VoiceInject's action keys, which give way to another mod using the same key. */
 		private static KeyMapping[] allKeys() {
-			return new KeyMapping[] {Keybinds.record, Keybinds.cycleAlternative, Keybinds.cycleHotCommand,
-					Keybinds.sendHotCommand, Keybinds.cycleProfile, Keybinds.openDms};
+			return java.util.stream.Stream.of(Keybinds.record, Keybinds.cycleAlternative, Keybinds.cycleHotCommand,
+					Keybinds.sendHotCommand, Keybinds.cycleProfile, Keybinds.openDms).filter(java.util.Objects::nonNull).toArray(KeyMapping[]::new);
 		}
 
 		private void cancelRecognition() {
@@ -1989,10 +2011,12 @@ public final class Main implements ClientModInitializer {
 			return hotCommand >= 0 && hotCommand < config.hotCommands().size() ? config.hotCommands().get(hotCommand) : "";
 		}
 
-		/** The selected command with {reply} filled in from the last player who messaged you. */
+		/** The selected command with {pos} (block position as x y z) and {reply} (last player who messaged you) filled in. */
 		private String filledCommand() {
 			Map<String, String> values = new java.util.HashMap<>();
 			values.put("reply", dms.lastSender);
+			var player = Minecraft.getInstance().player;
+			if (player != null) values.put("pos", player.blockPosition().getX() + " " + player.blockPosition().getY() + " " + player.blockPosition().getZ());
 			return HotCommands.fill(selectedCommand(), values);
 		}
 
@@ -2209,7 +2233,7 @@ public final class Main implements ClientModInitializer {
 			while (Keybinds.cycleHotCommand.consumeClick()) {}
 			while (Keybinds.sendHotCommand.consumeClick()) {}
 			while (Keybinds.cycleProfile.consumeClick()) {}
-			while (Keybinds.openDms.consumeClick()) {}
+			while (Keybinds.openDms != null && Keybinds.openDms.consumeClick()) {}
 			while (Keybinds.cycleAlternative.consumeClick()) {
 			}
 			while (Keybinds.record.consumeClick()) {
