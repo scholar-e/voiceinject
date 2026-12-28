@@ -130,5 +130,13 @@
 	"voiceinject.dm.format.problem.invalid": "The pattern is not a valid regular expression.",
 	"voiceinject.dm.format.match": "From %s: \"%s\" | matches %s of the last %s messages",
 	"voiceinject.dm.format.nomatch": "Does not match the chosen message | matches %s of the last %s messages",
-	"voiceinject.dm.format.count": "Matches %s of the last %s messages"
+	"voiceinject.dm.format.count": "Matches %s of the last %s messages",
+	"voiceinject.macros.title": "Voice macros",
+	"voiceinject.macros.help": "One per line: phrase = /command",
+	"voiceinject.macros.help.2": "Saying only the phrase runs it. Example: home = /home",
+	"voiceinject.macros.invalid": "Line %s must be phrase = /command, one command only.",
+	"voiceinject.replacements.title": "Replacements",
+	"voiceinject.replacements.help": "One per line: spoken words = text",
+	"voiceinject.replacements.help.2": "Swaps whole words in speech. Example: alex = Alex_123",
+	"voiceinject.replacements.invalid": "Line %s must be spoken words = replacement text."
 }

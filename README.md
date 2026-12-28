@@ -35,6 +35,12 @@ Open **O → Hot commands** to save up to five hot commands. Click a slot to edi
 - Choose **Normal chat** with C to stop prefixing voice messages. Keybinds are configurable in Controls. Messages over 256 characters are rejected.
 
 
+## Voice macros and replacements
+Open **O → Voice macros** or **O → Replacements** and write one `phrase = value` per line.
+
+- **Voice macros** run a command when a recording is only that phrase. With `home = /home`, saying just "home" sends `/home`, whatever hot command is selected; "go home" is sent as chat as usual. Tap previews show the command before you confirm.
+- **Replacements** swap spoken words for text in everything you say, ignoring case and matching whole words only. Use them for usernames the model can't spell, for example `alex = Alex_123`, so "tell alex hi" becomes "tell Alex_123 hi". They also apply inside hot commands such as `/msg Sam {text}`.
+
 
 ## Direct messages
 **Temporarily disabled** in this version; the section below describes how it works when it returns.
