@@ -133,10 +133,18 @@
 	"voiceinject.dm.format.count": "Matches %s of the last %s messages",
 	"voiceinject.macros.title": "Voice macros",
 	"voiceinject.macros.help": "One per line: phrase = /command",
-	"voiceinject.macros.help.2": "Saying only the phrase runs it. Example: home = /home",
+	"voiceinject.macros.help.2": "Add {text} to take the rest: message = /msg {text}",
 	"voiceinject.macros.invalid": "Line %s must be phrase = /command, one command only.",
 	"voiceinject.replacements.title": "Replacements",
 	"voiceinject.replacements.help": "One per line: spoken words = text",
 	"voiceinject.replacements.help.2": "Swaps whole words in speech. Example: alex = Alex_123",
-	"voiceinject.replacements.invalid": "Line %s must be spoken words = replacement text."
+	"voiceinject.replacements.invalid": "Line %s must be spoken words = replacement text.",
+	"voiceinject.output": "Speech sends: %s",
+	"voiceinject.output.all": "Everything",
+	"voiceinject.output.no_open_chat": "No open chat",
+	"voiceinject.output.macros_only": "Macros only",
+	"voiceinject.output.all.tooltip": "Speech goes to chat, the selected hot command or a macro.",
+	"voiceinject.output.no_open_chat.tooltip": "Speech is never sent as plain chat: only macros, hot commands and DM replies.",
+	"voiceinject.output.macros_only.tooltip": "Only voice macros run. Everything else you say is ignored.",
+	"voiceinject.output.blocked": "Not sent: Speech sends allows only macros or commands."
 }
