@@ -31,11 +31,14 @@ Open **O → Hot commands** to save up to five hot commands. Click a slot to edi
 - Put each command on its own line to run up to ten commands of any kind from one hot command, for example `/msg Alex {text}` and `/msg Sam {text}` on two lines, or `/home` then `/msg Alex {text}`. One recording fills `{text}` in every line that has it; if none has it, the speech is appended to the last line. H sends every line in order. The first command goes out right away and each one after it waits a random delay, 0.5 to 0.8 seconds by default. The two delay sliders in the Hot commands menu change the range; under 0.5 seconds, anti-spam plugins are more likely to notice. Whatever the delay, a batch that would reach vanilla's spam kick is not sent. Nothing is sent if any one command would exceed 256 characters.
 - ![Sending copies of private messages to multiple users (6 messages to me)](https://cdn.modrinth.com/data/cached_images/6b701d8237de6e6ffd0ee5a80060f4ce68e5aa69.webp)
 - **H** sends the selected command exactly as saved, for shortcuts such as `/home`. Commands containing `{text}` require a voice recording instead. H is ignored during recording, transcription, or prediction review.
+- `{pos}` fills in your block position as `x y z` when the command is sent, for example `/msg Alex I'm at {pos}`.
 - Choose **Normal chat** with C to stop prefixing voice messages. Keybinds are configurable in Controls. Messages over 256 characters are rejected.
 
 
 
 ## Direct messages
+**Temporarily disabled** in this version; the section below describes how it works when it returns.
+
 VoiceInject groups private messages by player so you can follow several conversations at once.
 
 - A panel at the right edge shows the three most recent conversations, each with its unread count and last two messages. By default it appears for ten seconds after a message; in **J → Settings** it can be set to always show or never show.

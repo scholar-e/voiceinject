@@ -52,7 +52,7 @@
 	"voiceinject.hot.title": "Hot commands",
 	"voiceinject.hot.slot": "Hot command %s",
 	"voiceinject.hot.help": "Use /msg Player {text} for speech. Blank slots are ignored.",
-	"voiceinject.hot.lines": "Put each command on its own line to run up to 10 in a row.",
+	"voiceinject.hot.lines": "One command per line, up to 10. {pos} fills in your position.",
 	"voiceinject.hot.empty": "Hot command %s: empty",
 	"voiceinject.hot.save": "Save",
 	"voiceinject.hot.invalid": "Each line must be one command starting with /, at most 10 lines.",
